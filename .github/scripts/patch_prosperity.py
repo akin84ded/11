@@ -821,8 +821,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 21', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.1"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 22', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.2"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
