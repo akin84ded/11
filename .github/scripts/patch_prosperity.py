@@ -72,6 +72,10 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("prosperity", MODE_PRIVATE);
+        // 3.14.0: create a transactional SQLite snapshot of legacy preferences.
+        // SharedPreferences remain intact and authoritative during the transition.
+        try { new ProsperityDatabase(this).syncLegacyPreferences(prefs); }
+        catch (Exception storageError) { android.util.Log.e("Analitika", "SQLite snapshot failed", storageError); }
         loadPlans();
         buildScreen();
         requestNotificationPermission();
@@ -104,7 +108,7 @@ public class MainActivity extends Activity {
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16),dp(14),dp(16),dp(20)); root.setBackgroundColor(0xfff5f7fa);
         scroll.addView(root); setContentView(scroll);
-        root.addView(text("Процветание", 28, true));
+        root.addView(text("Аналитика", 28, true));
         LinearLayout backupBar = new LinearLayout(this); backupBar.setOrientation(LinearLayout.HORIZONTAL);
         Button exportBackup = new Button(this); exportBackup.setText("Экспорт данных");
         Button importBackup = new Button(this); importBackup.setText("Импорт данных");
@@ -168,7 +172,7 @@ public class MainActivity extends Activity {
                         c = (HttpURLConnection)url.openConnection();
                         c.setConnectTimeout(12000); c.setReadTimeout(18000);
                         c.setInstanceFollowRedirects(false);
-                        c.setRequestProperty("User-Agent","Prosperity-Android/1.0");
+                        c.setRequestProperty("User-Agent","Analitika-Android/1.0");
                         c.setRequestProperty("Accept","application/json");
                         int code = c.getResponseCode();
                         if (code != 200) throw new IOException(scheme.toUpperCase(Locale.ROOT)+" HTTP "+code);
@@ -424,7 +428,7 @@ public class MainActivity extends Activity {
                 HttpURLConnection c=null;
                 try {
                     c=(HttpURLConnection)new URL(scheme+"://iss.moex.com"+path).openConnection();
-                    c.setConnectTimeout(12000);c.setReadTimeout(25000);c.setRequestProperty("User-Agent","Prosperity-Android/1.0");
+                    c.setConnectTimeout(12000);c.setReadTimeout(25000);c.setRequestProperty("User-Agent","Analitika-Android/1.0");
                     if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());
                     ByteArrayOutputStream out=new ByteArrayOutputStream();
                     try(InputStream in=c.getInputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}
@@ -664,7 +668,7 @@ public class MainActivity extends Activity {
     private void chooseBackupExport() {
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/json");
-        i.putExtra(Intent.EXTRA_TITLE,"prosperity-backup-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmm",Locale.US).format(new Date())+".json");
+        i.putExtra(Intent.EXTRA_TITLE,"analitika-backup-"+new java.text.SimpleDateFormat("yyyyMMdd-HHmm",Locale.US).format(new Date())+".json");
         startActivityForResult(i,REQUEST_EXPORT_BACKUP);
     }
     private void chooseBackupImport() {
@@ -694,7 +698,7 @@ public class MainActivity extends Activity {
                     String line; while((line=reader.readLine())!=null)raw.append(line);
                 }
                 JSONObject backup=new JSONObject(raw.toString());
-                if(!"ru.mos2.prosperity".equals(backup.optString("app"))||backup.optInt("schema")!=1)throw new IOException("Файл не является резервной копией Процветания или имеет неподдерживаемый формат");
+                if(!"ru.mos2.prosperity".equals(backup.optString("app"))||backup.optInt("schema")!=1)throw new IOException("Файл не является резервной копией Аналитики или имеет неподдерживаемый формат");
                 JSONObject values=backup.getJSONObject("preferences");
                 new AlertDialog.Builder(this).setTitle("Восстановить данные?")
                     .setMessage("Текущие локальные данные будут заменены данными из резервной копии. Перед импортом рекомендуется сохранить текущую копию.")
@@ -779,8 +783,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 19', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.13.0"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 20', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.0"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -841,7 +845,7 @@ public class PriceMonitorWorker extends Worker {
             HttpURLConnection c=null;
             try {
                 c=(HttpURLConnection)new URL(scheme+"://iss.moex.com"+path).openConnection();
-                c.setConnectTimeout(10000); c.setReadTimeout(15000); c.setRequestProperty("User-Agent","Prosperity-Android/1.0");
+                c.setConnectTimeout(10000); c.setReadTimeout(15000); c.setRequestProperty("User-Agent","Analitika-Android/1.0");
                 if(c.getResponseCode()!=200) throw new IOException("HTTP "+c.getResponseCode());
                 ByteArrayOutputStream out=new ByteArrayOutputStream();
                 try(InputStream in=c.getInputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}
@@ -886,7 +890,7 @@ public class PriceMonitorWorker extends Worker {
         }
         NotificationCompat.Builder notification=new NotificationCompat.Builder(context,channel)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("Процветание").setContentText(message)
+            .setContentTitle("Аналитика").setContentText(message)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT).setAutoCancel(true);
         manager.notify((ticker+"_"+kind).hashCode(),notification.build());
@@ -894,5 +898,105 @@ public class PriceMonitorWorker extends Worker {
     }
 
     private String fmt(double value) { return String.format(Locale.US,"%.2f",value); }
+}
+''', encoding="utf-8")
+
+# MOS 3.14.0: additive SQLite storage. Existing SharedPreferences are never cleared.
+database = java.parent / "ProsperityDatabase.java"
+database.write_text(r'''package ru.mos2.app;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import org.json.JSONArray;
+import java.util.Map;
+import java.util.Set;
+
+public final class ProsperityDatabase extends SQLiteOpenHelper {
+    private static final String DB_NAME = "analitika.db";
+    private static final int DB_VERSION = 1;
+
+    public ProsperityDatabase(Context context) {
+        super(context, DB_NAME, null, DB_VERSION);
+        setWriteAheadLoggingEnabled(true);
+    }
+
+    @Override public void onCreate(SQLiteDatabase db) {
+        createSchema(db);
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        // Additive migrations only. Never drop user data during an app update.
+        createSchema(db);
+    }
+
+    private void createSchema(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preferences (" +
+            "pref_key TEXT PRIMARY KEY NOT NULL, value_type TEXT NOT NULL, " +
+            "value_text TEXT, value_integer INTEGER, value_real REAL, updated_at INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS securities (" +
+            "ticker TEXT PRIMARY KEY NOT NULL, name TEXT, isin TEXT, board_id TEXT, " +
+            "list_level INTEGER, lot_size REAL, status TEXT, updated_at INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS candles (" +
+            "ticker TEXT NOT NULL, interval INTEGER NOT NULL, begin TEXT NOT NULL, " +
+            "open REAL, high REAL, low REAL, close REAL, volume REAL, " +
+            "PRIMARY KEY(ticker, interval, begin))");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_candles_ticker_interval_begin " +
+            "ON candles(ticker, interval, begin)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS data_meta (" +
+            "meta_key TEXT PRIMARY KEY NOT NULL, meta_value TEXT, updated_at INTEGER NOT NULL)");
+    }
+
+    // Copies every legacy preference using its original primitive type.
+    // The operation is atomic; the original SharedPreferences are not modified.
+    public void syncLegacyPreferences(SharedPreferences preferences) {
+        SQLiteDatabase db = getWritableDatabase();
+        Map<String, ?> all = preferences.getAll();
+        long now = System.currentTimeMillis();
+        db.beginTransaction();
+        try {
+            db.delete("legacy_preferences", null, null);
+            for (Map.Entry<String, ?> entry : all.entrySet()) {
+                Object value = entry.getValue();
+                if (value == null) continue;
+                ContentValues row = new ContentValues();
+                row.put("pref_key", entry.getKey());
+                row.put("updated_at", now);
+                if (value instanceof String) {
+                    row.put("value_type", "string");
+                    row.put("value_text", (String)value);
+                } else if (value instanceof Boolean) {
+                    row.put("value_type", "boolean");
+                    row.put("value_integer", ((Boolean)value) ? 1 : 0);
+                } else if (value instanceof Integer || value instanceof Long) {
+                    row.put("value_type", "integer");
+                    row.put("value_integer", ((Number)value).longValue());
+                } else if (value instanceof Float || value instanceof Double) {
+                    row.put("value_type", "real");
+                    row.put("value_real", ((Number)value).doubleValue());
+                } else if (value instanceof Set) {
+                    row.put("value_type", "string_set");
+                    JSONArray encoded = new JSONArray();
+                    for (Object item : (Set<?>)value) encoded.put(String.valueOf(item));
+                    row.put("value_text", encoded.toString());
+                } else {
+                    row.put("value_type", "string");
+                    row.put("value_text", String.valueOf(value));
+                }
+                db.insertOrThrow("legacy_preferences", null, row);
+            }
+            ContentValues meta = new ContentValues();
+            meta.put("meta_key", "legacy_preferences_snapshot");
+            meta.put("meta_value", "complete");
+            meta.put("updated_at", now);
+            db.insertWithOnConflict("data_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+            close();
+        }
+    }
 }
 ''', encoding="utf-8")
