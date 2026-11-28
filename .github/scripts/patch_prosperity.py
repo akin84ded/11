@@ -156,38 +156,67 @@ public class MainActivity extends Activity {
         } else status.setText("Для первой загрузки котировок нужен интернет. Затем данные будут доступны офлайн.");
     }
 
+    // MOEX ISS pagination: read every page instead of silently stopping at 1,000 rows.
+    private JSONObject fetchAllQuotes() throws Exception {
+        final int pageSize = 1000;
+        JSONArray allSecurities = new JSONArray();
+        JSONArray allMarketData = new JSONArray();
+        JSONArray securityColumns = null, marketColumns = null;
+        int pages = 0;
+        for (int start = 0; start < 100000; start += pageSize) {
+            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME&marketdata.columns=SECID,LAST,CHANGE&limit=" + pageSize + "&start=" + start;
+            HttpURLConnection connection = null;
+            JSONObject page;
+            try {
+                URL url = new URL("https://iss.moex.com" + endpoint);
+                connection = (HttpURLConnection)url.openConnection();
+                connection.setConnectTimeout(12000);
+                connection.setReadTimeout(25000);
+                connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("User-Agent", "Analitika-Android/1.0");
+                connection.setRequestProperty("Accept", "application/json");
+                int code = connection.getResponseCode();
+                if (code != 200) throw new IOException("MOEX ISS HTTP " + code + " при загрузке страницы " + (pages + 1));
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = connection.getInputStream()) {
+                    byte[] buffer = new byte[8192]; int count;
+                    while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+                }
+                page = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+            JSONObject sec = page.getJSONObject("securities");
+            JSONObject md = page.getJSONObject("marketdata");
+            JSONArray secRows = sec.getJSONArray("data");
+            JSONArray mdRows = md.getJSONArray("data");
+            if (securityColumns == null) securityColumns = sec.getJSONArray("columns");
+            if (marketColumns == null) marketColumns = md.getJSONArray("columns");
+            for (int i = 0; i < secRows.length(); i++) allSecurities.put(secRows.get(i));
+            for (int i = 0; i < mdRows.length(); i++) allMarketData.put(mdRows.get(i));
+            pages++;
+            if (secRows.length() == 0 || secRows.length() < pageSize) break;
+        }
+        if (securityColumns == null || allSecurities.length() == 0) throw new IOException("Каталог MOEX пуст или недоступен.");
+        JSONObject result = new JSONObject();
+        result.put("securities", new JSONObject().put("columns", securityColumns).put("data", allSecurities));
+        result.put("marketdata", new JSONObject().put("columns", marketColumns).put("data", allMarketData));
+        android.util.Log.i("Analitika", "MOEX catalog loaded: " + allSecurities.length() + " securities in " + pages + " pages");
+        return result;
+    }
+
     private void refreshQuotes() {
         status.setText("Получаю актуальные котировки MOEX…");
         io.execute(() -> {
             HttpURLConnection c = null;
             try {
-                String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME&marketdata.columns=SECID,LAST,CHANGE&limit=1000";
-                JSONObject data = null;
-                Exception lastError = null;
-                // Все запросы к MOEX выполняются только по HTTPS.
-                // 
-                for (String scheme : new String[]{"https"}) {
-                    try {
-                        URL url = new URL(scheme + "://iss.moex.com" + endpoint);
-                        c = (HttpURLConnection)url.openConnection();
-                        c.setConnectTimeout(12000); c.setReadTimeout(18000);
-                        c.setInstanceFollowRedirects(false);
-                        c.setRequestProperty("User-Agent","Analitika-Android/1.0");
-                        c.setRequestProperty("Accept","application/json");
-                        int code = c.getResponseCode();
-                        if (code != 200) throw new IOException(scheme.toUpperCase(Locale.ROOT)+" HTTP "+code);
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        try(InputStream in=c.getInputStream()) { byte[] b=new byte[8192]; int n; while((n=in.read(b))!=-1) out.write(b,0,n); }
-                        data = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-                        break;
-                    } catch(Exception attempt) {
-                        lastError = attempt;
-                    } finally {
-                        if(c!=null) { c.disconnect(); c=null; }
-                    }
-                }
-                if (data == null) throw new IOException("HTTPS MOEX недоступен: "+(lastError==null?"неизвестная ошибка":lastError.getMessage()));
+                JSONObject data = fetchAllQuotes();
+                if (data == null) throw new IOException("MOEX не вернула каталог инструментов.");
                 final JSONObject result = data;
+                JSONObject securityBlock = result.getJSONObject("securities");
+                ProsperityDatabase catalogDb = new ProsperityDatabase(this);
+                try { catalogDb.upsertSecurities(securityBlock.getJSONArray("columns"), securityBlock.getJSONArray("data")); }
+                finally { catalogDb.close(); }
                 prefs.edit().putString(CACHE,result.toString()).putLong("updated",System.currentTimeMillis()).apply();
                 runOnUiThread(() -> { try { parseQuotes(result); render(search.getText().toString()); status.setText("Котировки MOEX обновлены: "+stocks.size()+" инструментов. Кэш сохранён на устройстве."); } catch(Exception parseError) { status.setText("MOEX ответила, но котировки не удалось обработать. Старые данные не заменены. ("+parseError.getMessage()+")"); new AlertDialog.Builder(this).setTitle("Ошибка данных MOEX").setMessage(parseError.getMessage()).setPositiveButton("OK",null).show(); } });
             } catch(Exception ex) {
@@ -783,8 +812,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 20', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.0"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 21', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.1"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -947,6 +976,43 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             "ON candles(ticker, interval, begin)");
         db.execSQL("CREATE TABLE IF NOT EXISTS data_meta (" +
             "meta_key TEXT PRIMARY KEY NOT NULL, meta_value TEXT, updated_at INTEGER NOT NULL)");
+    }
+
+    // Upserts the complete paginated MOEX catalog. Existing rows are not deleted on partial responses.
+    public void upsertSecurities(JSONArray columns, JSONArray rows) {
+        int tickerIndex = findColumn(columns, "SECID");
+        int nameIndex = findColumn(columns, "SHORTNAME");
+        if (tickerIndex < 0 || nameIndex < 0) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONArray source = rows.optJSONArray(i);
+                if (source == null) continue;
+                String ticker = source.optString(tickerIndex, "").trim();
+                if (ticker.isEmpty()) continue;
+                ContentValues values = new ContentValues();
+                values.put("ticker", ticker);
+                values.put("name", source.optString(nameIndex, ticker));
+                values.put("updated_at", now);
+                db.insertWithOnConflict("securities", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            ContentValues meta = new ContentValues();
+            meta.put("meta_key", "moex_catalog_updated");
+            meta.put("meta_value", String.valueOf(rows.length()));
+            meta.put("updated_at", now);
+            db.insertWithOnConflict("data_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+            close();
+        }
+    }
+
+    private int findColumn(JSONArray columns, String name) {
+        for (int i = 0; i < columns.length(); i++) if (name.equals(columns.optString(i))) return i;
+        return -1;
     }
 
     // Copies every legacy preference using its original primitive type.
