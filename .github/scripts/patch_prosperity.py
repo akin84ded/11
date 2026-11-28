@@ -200,7 +200,7 @@ public class MainActivity extends Activity {
         JSONArray securityColumns = null, marketColumns = null;
         int pages = 0;
         for (int start = 0; start < 100000; start += pageSize) {
-            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,ISIN,LISTLEVEL&marketdata.columns=SECID,LAST,CHANGE&limit=" + pageSize + "&start=" + start;
+            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,ISIN,LISTLEVEL&marketdata.columns=SECID,LAST,CHANGE,VALTODAY&limit=" + pageSize + "&start=" + start;
             HttpURLConnection connection = null;
             JSONObject page;
             try {
@@ -251,7 +251,7 @@ public class MainActivity extends Activity {
                 final JSONObject result = data;
                 JSONObject securityBlock = result.getJSONObject("securities");
                 ProsperityDatabase catalogDb = new ProsperityDatabase(this);
-                try { catalogDb.upsertSecurities(securityBlock.getJSONArray("columns"), securityBlock.getJSONArray("data")); }
+                try { catalogDb.upsertSecurities(securityBlock.getJSONArray("columns"), securityBlock.getJSONArray("data")); catalogDb.upsertSecurityLiquidity(result.getJSONObject("marketdata").getJSONArray("columns"), result.getJSONObject("marketdata").getJSONArray("data")); }
                 finally { catalogDb.close(); }
                 prefs.edit().putString(CACHE,result.toString()).putLong("updated",System.currentTimeMillis()).apply();
                 runOnUiThread(() -> { try { parseQuotes(result); render(search.getText().toString()); status.setText("Котировки MOEX обновлены: "+stocks.size()+" инструментов. Кэш сохранён на устройстве."); } catch(Exception parseError) { status.setText("MOEX ответила, но котировки не удалось обработать. Старые данные не заменены. ("+parseError.getMessage()+")"); new AlertDialog.Builder(this).setTitle("Ошибка данных MOEX").setMessage(parseError.getMessage()).setPositiveButton("OK",null).show(); } });
@@ -880,8 +880,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 30', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.10"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 31', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.11"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1038,29 +1038,60 @@ public class CandleBackfillWorker extends Worker {
         SharedPreferences progress = context.getSharedPreferences("prosperity", Context.MODE_PRIVATE);
         progress.edit().putLong("candle_backfill_last_attempt", System.currentTimeMillis()).apply();
         try {
-            ArrayList<String> tickers = new ProsperityDatabase(context).getSecurityTickers();
-            if (tickers.isEmpty()) return Result.retry();
+            String queueRaw = progress.getString("candle_backfill_queue", "");
+            ArrayList<String> tickers = new ArrayList<>();
+            boolean reuseQueue = false;
+            if (!queueRaw.isEmpty()) {
+                try {
+                    JSONArray savedQueue = new JSONArray(queueRaw);
+                    for (int i = 0; i < savedQueue.length(); i++) {
+                        String value = savedQueue.optString(i, "").trim();
+                        if (!value.isEmpty()) tickers.add(value);
+                    }
+                    reuseQueue = !tickers.isEmpty();
+                } catch (Exception ignored) { tickers.clear(); }
+            }
+            if (!reuseQueue) {
+                tickers = new ProsperityDatabase(context).getSecurityTickers();
+                if (tickers.isEmpty()) return Result.retry();
+                JSONArray snapshot = new JSONArray();
+                for (String value : tickers) snapshot.put(value);
+                progress.edit().putString("candle_backfill_queue", snapshot.toString()).apply();
+            }
             int offset = progress.getInt("candle_backfill_offset", 0);
             if (offset < 0 || offset >= tickers.size()) offset = 0;
             int processed = 0;
             while (processed < BATCH_SIZE && offset < tickers.size()) {
                 if (isStopped()) return Result.retry();
                 String ticker = tickers.get(offset);
-                downloadTicker(context, ticker);
+                try {
+                    downloadTicker(context, ticker);
+                    progress.edit().putLong("candle_backfill_last_success", System.currentTimeMillis())
+                        .remove("candle_backfill_last_error")
+                        .remove("candle_backfill_last_error_ticker").apply();
+                } catch (Exception tickerError) {
+                    String detail = tickerError.getMessage() == null ? tickerError.getClass().getSimpleName() : tickerError.getMessage();
+                    if (detail.length() > 180) detail = detail.substring(0, 180);
+                    progress.edit().putString("candle_backfill_last_error", detail)
+                        .putString("candle_backfill_last_error_ticker", ticker).apply();
+                    android.util.Log.w("AnalitikaBackfill", "Skipping failed ticker for this pass: " + ticker, tickerError);
+                }
                 offset++;
                 processed++;
                 progress.edit().putInt("candle_backfill_offset", offset)
                     .putInt("candle_backfill_catalog_size", tickers.size())
-                    .putString("candle_backfill_last_ticker", ticker)
-                    .putLong("candle_backfill_last_success", System.currentTimeMillis())
-                    .remove("candle_backfill_last_error").apply();
+                    .putString("candle_backfill_last_ticker", ticker).apply();
                 setProgressAsync(new androidx.work.Data.Builder()
                     .putInt("processed_in_batch", processed)
                     .putInt("catalog_size", tickers.size())
                     .putInt("next_offset", offset).build());
                 if (processed < BATCH_SIZE && offset < tickers.size()) Thread.sleep(1200L);
             }
-            if (offset >= tickers.size()) progress.edit().putInt("candle_backfill_offset", 0).apply();
+            if (offset >= tickers.size()) {
+                progress.edit().putInt("candle_backfill_offset", 0)
+                    .remove("candle_backfill_queue")
+                    .putInt("candle_backfill_completed_passes", progress.getInt("candle_backfill_completed_passes", 0) + 1).apply();
+            }
             return Result.success();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -1182,8 +1213,10 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             "value_text TEXT, value_integer INTEGER, value_real REAL, updated_at INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE IF NOT EXISTS securities (" +
             "ticker TEXT PRIMARY KEY NOT NULL, name TEXT, isin TEXT, board_id TEXT, " +
-            "list_level INTEGER, lot_size REAL, status TEXT, updated_at INTEGER NOT NULL)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS candles (" +
+            "list_level INTEGER, lot_size REAL, status TEXT, turnover_value REAL, turnover_updated_at INTEGER, updated_at INTEGER NOT NULL)");
+        try { db.execSQL("ALTER TABLE securities ADD COLUMN turnover_value REAL"); } catch (Exception ignored) {}
+         try { db.execSQL("ALTER TABLE securities ADD COLUMN turnover_updated_at INTEGER"); } catch (Exception ignored) {}
+         db.execSQL("CREATE TABLE IF NOT EXISTS candles (" +
             "ticker TEXT NOT NULL, interval INTEGER NOT NULL, begin TEXT NOT NULL, " +
             "open REAL, high REAL, low REAL, close REAL, volume REAL, " +
             "PRIMARY KEY(ticker, interval, begin))");
@@ -1237,7 +1270,32 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
         }
     }
 
-    // Upsert historical OHLCV rows. Composite key makes repeated downloads idempotent.
+    public void upsertSecurityLiquidity(JSONArray columns, JSONArray rows) {
+         int tickerIndex = findColumn(columns, "SECID");
+         int turnoverIndex = findColumn(columns, "VALTODAY");
+         if (tickerIndex < 0 || turnoverIndex < 0 || rows == null) return;
+         SQLiteDatabase db = getWritableDatabase();
+         db.beginTransaction();
+         try {
+             long now = System.currentTimeMillis();
+             for (int i = 0; i < rows.length(); i++) {
+                 JSONArray row = rows.optJSONArray(i);
+                 if (row == null) continue;
+                 String ticker = row.optString(tickerIndex, "").trim();
+                 Object raw = row.opt(turnoverIndex);
+                 if (ticker.isEmpty() || !(raw instanceof Number)) continue;
+                 double turnover = ((Number)raw).doubleValue();
+                 if (!Double.isFinite(turnover) || turnover < 0) continue;
+                 ContentValues values = new ContentValues();
+                 values.put("turnover_value", turnover);
+                 values.put("turnover_updated_at", now);
+                 db.update("securities", values, "ticker=?", new String[]{ticker});
+             }
+             db.setTransactionSuccessful();
+         } finally { db.endTransaction(); close(); }
+     }
+
+     // Upsert historical OHLCV rows. Composite key makes repeated downloads idempotent.
     // Row layout: [begin, open, high, low, close, volume].
     public void upsertCandles(String ticker, int interval, JSONArray rows, int receivedRows, int rejectedRows, int duplicateRows) {
         if (ticker == null || ticker.trim().isEmpty() || rows == null) return;
@@ -1344,7 +1402,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
         SQLiteDatabase db = getReadableDatabase();
         android.database.Cursor c = null;
         try {
-            c = db.rawQuery("SELECT ticker FROM securities WHERE ticker IS NOT NULL AND ticker<>'' ORDER BY ticker", null);
+            c = db.rawQuery("SELECT ticker FROM securities WHERE ticker IS NOT NULL AND ticker<>'' ORDER BY CASE WHEN turnover_value IS NULL OR turnover_value<=0 THEN 1 ELSE 0 END, turnover_value DESC, CASE WHEN list_level IS NULL THEN 99 ELSE list_level END, ticker", null);
             while (c.moveToNext()) tickers.add(c.getString(0));
         } finally {
             if (c != null) c.close();
