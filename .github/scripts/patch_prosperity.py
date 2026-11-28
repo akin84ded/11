@@ -164,7 +164,7 @@ public class MainActivity extends Activity {
         JSONArray securityColumns = null, marketColumns = null;
         int pages = 0;
         for (int start = 0; start < 100000; start += pageSize) {
-            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME&marketdata.columns=SECID,LAST,CHANGE&limit=" + pageSize + "&start=" + start;
+            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,ISIN,LISTLEVEL&marketdata.columns=SECID,LAST,CHANGE&limit=" + pageSize + "&start=" + start;
             HttpURLConnection connection = null;
             JSONObject page;
             try {
@@ -840,8 +840,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 24', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.4"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 25', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.5"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1010,6 +1010,8 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
     public void upsertSecurities(JSONArray columns, JSONArray rows) {
         int tickerIndex = findColumn(columns, "SECID");
         int nameIndex = findColumn(columns, "SHORTNAME");
+        int isinIndex = findColumn(columns, "ISIN");
+        int listLevelIndex = findColumn(columns, "LISTLEVEL");
         if (tickerIndex < 0 || nameIndex < 0) return;
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
@@ -1023,6 +1025,13 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                 ContentValues values = new ContentValues();
                 values.put("ticker", ticker);
                 values.put("name", source.optString(nameIndex, ticker));
+                if (isinIndex >= 0 && !source.isNull(isinIndex)) {
+                    String isin = source.optString(isinIndex, "").trim();
+                    if (!isin.isEmpty()) values.put("isin", isin);
+                }
+                if (listLevelIndex >= 0 && !source.isNull(listLevelIndex)) {
+                    values.put("list_level", source.optInt(listLevelIndex));
+                }
                 values.put("updated_at", now);
                 db.insertWithOnConflict("securities", null, values, SQLiteDatabase.CONFLICT_REPLACE);
             }
