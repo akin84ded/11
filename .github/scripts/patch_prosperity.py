@@ -178,9 +178,9 @@ public class MainActivity extends Activity {
         String progressText = total > 0
             ? "Обработано в текущем проходе: " + offset + " из " + total + " (" + percent + "%)."
             : "Каталог пока не загружен или ещё не сохранён в базе.";
-        String message = progressText + "\\nПоследний тикер: " + (lastTicker.isEmpty() ? "—" : lastTicker) +
-            "\\nПоследнее успешное обновление: " + updated;
-        if (!lastError.isEmpty()) message += "\\nПоследняя ошибка: " + lastError;
+        String message = progressText + "\nПоследний тикер: " + (lastTicker.isEmpty() ? "—" : lastTicker) +
+            "\nПоследнее успешное обновление: " + updated;
+        if (!lastError.isEmpty()) message += "\nПоследняя ошибка: " + lastError;
         backfillStatus.setText(message);
     }
 
@@ -880,8 +880,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 29', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.9"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 30', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.10"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
