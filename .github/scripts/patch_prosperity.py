@@ -478,6 +478,15 @@ public class MainActivity extends Activity {
             }
             if(rows.length()<500)break;
         }
+        // Persist validated candles locally; a failed network refresh never erases prior history.
+        JSONArray storedRows = new JSONArray();
+        for (Candle candle : result) {
+            storedRows.put(new JSONArray().put(candle.date).put(candle.open).put(candle.high)
+                .put(candle.low).put(candle.close).put(candle.volume));
+        }
+        ProsperityDatabase historyDb = new ProsperityDatabase(this);
+        try { historyDb.upsertCandles(stock.ticker, interval, storedRows); }
+        finally { historyDb.close(); }
         return result;
     }
 
@@ -945,7 +954,7 @@ import java.util.Set;
 
 public final class ProsperityDatabase extends SQLiteOpenHelper {
     private static final String DB_NAME = "analitika.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
 
     public ProsperityDatabase(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
@@ -1000,6 +1009,49 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             }
             ContentValues meta = new ContentValues();
             meta.put("meta_key", "moex_catalog_updated");
+            meta.put("meta_value", String.valueOf(rows.length()));
+            meta.put("updated_at", now);
+            db.insertWithOnConflict("data_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+            close();
+        }
+    }
+
+    // Upsert historical OHLCV rows. Composite key makes repeated downloads idempotent.
+    // Row layout: [begin, open, high, low, close, volume].
+    public void upsertCandles(String ticker, int interval, JSONArray rows) {
+        if (ticker == null || ticker.trim().isEmpty() || rows == null || rows.length() == 0) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            long now = System.currentTimeMillis();
+            android.content.ContentValues meta = new android.content.ContentValues();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONArray source = rows.optJSONArray(i);
+                if (source == null || source.length() < 6) continue;
+                String begin = source.optString(0, "").trim();
+                double open = source.optDouble(1, Double.NaN);
+                double high = source.optDouble(2, Double.NaN);
+                double low = source.optDouble(3, Double.NaN);
+                double close = source.optDouble(4, Double.NaN);
+                double volume = source.optDouble(5, 0);
+                if (begin.isEmpty() || !Double.isFinite(open) || !Double.isFinite(high) ||
+                    !Double.isFinite(low) || !Double.isFinite(close) || close <= 0 ||
+                    high < low || high < Math.max(open, close) || low > Math.min(open, close)) continue;
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put("ticker", ticker);
+                values.put("interval", interval);
+                values.put("begin", begin);
+                values.put("open", open);
+                values.put("high", high);
+                values.put("low", low);
+                values.put("close", close);
+                values.put("volume", Math.max(0, volume));
+                db.insertWithOnConflict("candles", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            meta.put("meta_key", "candles_last_update_" + ticker + "_" + interval);
             meta.put("meta_value", String.valueOf(rows.length()));
             meta.put("updated_at", now);
             db.insertWithOnConflict("data_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE);
