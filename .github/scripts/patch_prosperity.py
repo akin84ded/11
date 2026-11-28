@@ -604,6 +604,13 @@ public class MainActivity extends Activity {
                 report.append(h==null?"Часовые данные временно недоступны: "+hourlyError:buildTimeframeSummary(h,"часовой график"));
                 report.append("\n\n=== КРАТКОСРОЧНАЯ КАРТИНА: 10 МИНУТ ===\n");
                 report.append(m==null?"10-минутные данные временно недоступны: "+tenError:buildTimeframeSummary(m,"10-минутный график"));
+                report.append("\\n\\n=== КАЧЕСТВО И ПОКРЫТИЕ ИСТОРИИ SQLITE ===\\n");
+                ProsperityDatabase qualityDb = new ProsperityDatabase(this);
+                try {
+                    report.append("Дневной график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,24)).append("\\n");
+                    report.append("Часовой график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,60)).append("\\n");
+                    report.append("10-минутный график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,10));
+                } finally { qualityDb.close(); }
                 report.append("\n\nКАК ЧИТАТЬ СОВМЕСТНЫЙ СИГНАЛ\nДневной график показывает основной тренд, часовой — состояние движения внутри нескольких торговых сессий, 10-минутный — краткосрочный импульс и возможную точку входа. Наиболее согласованный сценарий — когда направления всех трёх периодов совпадают. Если периоды противоречат друг другу, это признак неопределённости: лучше дождаться подтверждения. Внутридневные колебания шумнее дневных и не должны перевешивать долгосрочную картину.");
                 final String result=report.toString();
                 runOnUiThread(()->{status.setText("Мультиинтервальный анализ "+stock.ticker+" готов. Дневных свечей: "+daily.size()+", часовых: "+(h==null?0:h.size())+", 10-минутных: "+(m==null?0:m.size())+".");new AlertDialog.Builder(this).setTitle("Аналитика: "+stock.ticker).setMessage(result).setPositiveButton("Понятно",null).show();});
@@ -833,8 +840,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 23', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.3"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 24', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.4"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1072,6 +1079,39 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             db.endTransaction();
             close();
         }
+    }
+
+    // Reports persisted coverage and the last successful refresh without inferring missing trading sessions.
+    public String getCandleHistorySummary(String ticker, int interval) {
+        SQLiteDatabase db = getReadableDatabase();
+        android.database.Cursor cursor = null;
+        String summary = "локальная история пока не сохранена";
+        try {
+            cursor = db.rawQuery("SELECT COUNT(*), MIN(begin), MAX(begin) FROM candles WHERE ticker=? AND interval=?",
+                new String[]{ticker, String.valueOf(interval)});
+            if (cursor.moveToFirst() && cursor.getLong(0) > 0) {
+                long count = cursor.getLong(0);
+                String first = cursor.isNull(1) ? "—" : cursor.getString(1);
+                String last = cursor.isNull(2) ? "—" : cursor.getString(2);
+                long updated = 0;
+                android.database.Cursor metaCursor = null;
+                try {
+                    metaCursor = db.rawQuery("SELECT updated_at FROM data_meta WHERE meta_key=?",
+                        new String[]{"candles_last_update_" + ticker + "_" + interval});
+                    if (metaCursor.moveToFirst()) updated = metaCursor.getLong(0);
+                } finally { if (metaCursor != null) metaCursor.close(); }
+                String refreshed = updated > 0
+                    ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(updated))
+                    : "время обновления неизвестно";
+                summary = count + " свечей; диапазон " + first + " — " + last + "; последнее обновление: " + refreshed;
+            }
+        } catch (Exception ignored) {
+            summary = "не удалось прочитать локальную историю";
+        } finally {
+            if (cursor != null) cursor.close();
+            close();
+        }
+        return summary;
     }
 
     private int findColumn(JSONArray columns, String name) {
