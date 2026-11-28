@@ -1191,7 +1191,7 @@ import java.util.Set;
 
 public final class ProsperityDatabase extends SQLiteOpenHelper {
     private static final String DB_NAME = "analitika.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
 
     public ProsperityDatabase(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
