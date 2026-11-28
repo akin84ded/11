@@ -170,17 +170,19 @@ public class MainActivity extends Activity {
         int offset = prefs.getInt("candle_backfill_offset", 0);
         String lastTicker = prefs.getString("candle_backfill_last_ticker", "");
         long lastSuccess = prefs.getLong("candle_backfill_last_success", 0);
+        long lastAttempt = prefs.getLong("candle_backfill_last_attempt", 0);
         int completedPasses = prefs.getInt("candle_backfill_completed_passes", 0);
         String lastError = prefs.getString("candle_backfill_last_error", "");
         String lastErrorTicker = prefs.getString("candle_backfill_last_error_ticker", "");
-        String updated = lastSuccess > 0
-            ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(lastSuccess))
-            : "успешных обновлений пока не было";
+        java.text.SimpleDateFormat statusDateFormat = new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault());
+        String updated = lastSuccess > 0 ? statusDateFormat.format(new java.util.Date(lastSuccess)) : "успешных обновлений пока не было";
+        String attempted = lastAttempt > 0 ? statusDateFormat.format(new java.util.Date(lastAttempt)) : "запусков пока не было";
         int percent = total > 0 ? Math.min(100, Math.max(0, (int)(100L * offset / total))) : 0;
         String progressText = total > 0
             ? "Завершено полных проходов: " + completedPasses + ". Текущий проход: " + offset + " из " + total + " (" + percent + "%)."
             : "Каталог пока не загружен или ещё не сохранён в базе.";
-        String message = progressText + "\nПоследний тикер: " + (lastTicker.isEmpty() ? "—" : lastTicker) +
+        String message = progressText + "\nПоследний запуск: " + attempted +
+            "\nПоследний тикер: " + (lastTicker.isEmpty() ? "—" : lastTicker) +
             "\nПоследнее успешное обновление: " + updated;
         if (!lastError.isEmpty()) message += "\nОшибка в " + (lastErrorTicker.isEmpty() ? "инструменте" : lastErrorTicker) + ": " + lastError;
         backfillStatus.setText(message);
@@ -882,8 +884,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 32', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.12"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 33', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.13"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1101,7 +1103,8 @@ public class CandleBackfillWorker extends Worker {
         } catch (Exception e) {
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             if (detail.length() > 180) detail = detail.substring(0, 180);
-            progress.edit().putString("candle_backfill_last_error", detail).apply();
+            progress.edit().putString("candle_backfill_last_error", detail)
+                .remove("candle_backfill_last_error_ticker").apply();
             android.util.Log.w("AnalitikaBackfill", "Backfill batch will resume later", e);
             return Result.retry();
         }
