@@ -474,10 +474,22 @@ public class MainActivity extends Activity {
                 JSONArray r=rows.getJSONArray(i);if(r.isNull(ci))continue;
                 Candle x=new Candle();x.close=r.optDouble(ci);x.high=hi>=0?r.optDouble(hi):x.close;x.low=lo>=0?r.optDouble(lo):x.close;
                 x.open=oi>=0?r.optDouble(oi):x.close;x.volume=vi>=0?r.optDouble(vi):0;x.date=di>=0?r.optString(di):"";
-                if(x.close>0)result.add(x);
+                // Reject malformed candles before they enter indicators or persistent history.
+                if (x.date == null || x.date.trim().isEmpty() ||
+                    !Double.isFinite(x.open) || !Double.isFinite(x.high) ||
+                    !Double.isFinite(x.low) || !Double.isFinite(x.close) ||
+                    !Double.isFinite(x.volume) || x.close <= 0 || x.open <= 0 ||
+                    x.high < x.low || x.high < Math.max(x.open, x.close) ||
+                    x.low > Math.min(x.open, x.close) || x.volume < 0) continue;
+                result.add(x);
             }
             if(rows.length()<500)break;
         }
+        // Sort and deduplicate by MOEX candle begin timestamp before analysis/storage.
+        TreeMap<String,Candle> ordered = new TreeMap<>();
+        for (Candle candle : result) ordered.put(candle.date, candle);
+        result.clear();
+        result.addAll(ordered.values());
         // Persist validated candles locally; a failed network refresh never erases prior history.
         JSONArray storedRows = new JSONArray();
         for (Candle candle : result) {
