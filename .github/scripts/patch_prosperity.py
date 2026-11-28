@@ -840,8 +840,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 25', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.5"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 26', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.6"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -895,21 +895,33 @@ public class PriceMonitorWorker extends Worker {
         } catch(Exception e) { return Result.retry(); }
     }
 
+    // Read every MOEX page: otherwise alerts silently miss tickers after row 1,000.
     private JSONObject download() throws Exception {
-        String path="/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME&marketdata.columns=SECID,LAST,CHANGE&limit=1000";
-        Exception last=null;
-        for(String scheme:new String[]{"https"}) {
+        final int pageSize=1000;
+        JSONArray allRows=new JSONArray(), columns=null;
+        int pages=0;
+        for(int start=0;start<100000;start+=pageSize) {
+            String path="/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,LAST,CHANGE&limit="+pageSize+"&start="+start;
             HttpURLConnection c=null;
+            JSONObject page;
             try {
-                c=(HttpURLConnection)new URL(scheme+"://iss.moex.com"+path).openConnection();
-                c.setConnectTimeout(10000); c.setReadTimeout(15000); c.setRequestProperty("User-Agent","Analitika-Android/1.0");
-                if(c.getResponseCode()!=200) throw new IOException("HTTP "+c.getResponseCode());
+                c=(HttpURLConnection)new URL("https://iss.moex.com"+path).openConnection();
+                c.setConnectTimeout(10000); c.setReadTimeout(20000);
+                c.setRequestProperty("User-Agent","Analitika-Android/1.0");
+                if(c.getResponseCode()!=200) throw new IOException("MOEX HTTP "+c.getResponseCode()+" page "+(pages+1));
                 ByteArrayOutputStream out=new ByteArrayOutputStream();
                 try(InputStream in=c.getInputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}
-                return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
-            } catch(Exception e){last=e;} finally {if(c!=null)c.disconnect();}
+                page=new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
+            } finally {if(c!=null)c.disconnect();}
+            JSONObject md=page.getJSONObject("marketdata");
+            JSONArray rows=md.getJSONArray("data");
+            if(columns==null) columns=md.getJSONArray("columns");
+            for(int i=0;i<rows.length();i++) allRows.put(rows.get(i));
+            pages++;
+            if(rows.length()==0||rows.length()<pageSize) break;
         }
-        throw new IOException("MOEX unavailable",last);
+        if(columns==null||allRows.length()==0) throw new IOException("MOEX returned empty market data");
+        return new JSONObject().put("marketdata",new JSONObject().put("columns",columns).put("data",allRows));
     }
 
     private HashMap<String,Double> parse(JSONObject data) throws Exception {
@@ -1033,7 +1045,10 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                     values.put("list_level", source.optInt(listLevelIndex));
                 }
                 values.put("updated_at", now);
-                db.insertWithOnConflict("securities", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                // Insert new instruments, then update only fields actually supplied by MOEX.
+                // Missing ISIN/LISTLEVEL must not erase previously stored metadata.
+                db.insertWithOnConflict("securities", null, values, SQLiteDatabase.CONFLICT_IGNORE);
+                db.update("securities", values, "ticker=?", new String[]{ticker});
             }
             ContentValues meta = new ContentValues();
             meta.put("meta_key", "moex_catalog_updated");
