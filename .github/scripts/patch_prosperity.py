@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
         buildScreen();
         requestNotificationPermission();
         schedulePriceMonitor();
+        scheduleCandleBackfill();
         showCached();
         renderPlans();
         refreshQuotes();
@@ -94,6 +95,13 @@ public class MainActivity extends Activity {
         Constraints constraints = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
         PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(PriceMonitorWorker.class, 15, java.util.concurrent.TimeUnit.MINUTES).setConstraints(constraints).build();
         WorkManager.getInstance(this).enqueueUniquePeriodicWork("prosperity-price-monitor", ExistingPeriodicWorkPolicy.KEEP, request);
+    }
+    // Incremental daily-history backfill; periodic work resumes from its saved ticker offset.
+    private void scheduleCandleBackfill() {
+        Constraints constraints = new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build();
+        PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(CandleBackfillWorker.class, 15, java.util.concurrent.TimeUnit.MINUTES)
+            .setConstraints(constraints).build();
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork("analitika-candle-backfill", ExistingPeriodicWorkPolicy.KEEP, request);
     }
 
     private int dp(float n) { return (int)(n * getResources().getDisplayMetrics().density + .5f); }
@@ -844,8 +852,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 27', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.7"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 28', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.8"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -971,6 +979,138 @@ public class PriceMonitorWorker extends Worker {
     }
 
     private String fmt(double value) { return String.format(Locale.US,"%.2f",value); }
+}
+''', encoding="utf-8")
+
+# Incremental, resumable MOEX daily candle backfill.
+backfill = java.parent / "CandleBackfillWorker.java"
+backfill.write_text(r'''package ru.mos2.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import androidx.work.Worker;
+import androidx.work.WorkerParameters;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+public class CandleBackfillWorker extends Worker {
+    private static final int BATCH_SIZE = 4;
+    private static final int PAGE_SIZE = 500;
+    private static final int MAX_PAGES = 3;
+
+    public CandleBackfillWorker(Context context, WorkerParameters params) { super(context, params); }
+
+    @Override public Result doWork() {
+        Context context = getApplicationContext();
+        SharedPreferences progress = context.getSharedPreferences("prosperity", Context.MODE_PRIVATE);
+        try {
+            ArrayList<String> tickers = new ProsperityDatabase(context).getSecurityTickers();
+            if (tickers.isEmpty()) return Result.retry();
+            int offset = progress.getInt("candle_backfill_offset", 0);
+            if (offset < 0 || offset >= tickers.size()) offset = 0;
+            int processed = 0;
+            while (processed < BATCH_SIZE && offset < tickers.size()) {
+                if (isStopped()) return Result.retry();
+                String ticker = tickers.get(offset);
+                downloadTicker(context, ticker);
+                offset++;
+                processed++;
+                progress.edit().putInt("candle_backfill_offset", offset)
+                    .putInt("candle_backfill_catalog_size", tickers.size())
+                    .putString("candle_backfill_last_ticker", ticker)
+                    .putLong("candle_backfill_last_success", System.currentTimeMillis()).apply();
+                setProgressAsync(new androidx.work.Data.Builder()
+                    .putInt("processed_in_batch", processed)
+                    .putInt("catalog_size", tickers.size())
+                    .putInt("next_offset", offset).build());
+                if (processed < BATCH_SIZE && offset < tickers.size()) Thread.sleep(1200L);
+            }
+            if (offset >= tickers.size()) progress.edit().putInt("candle_backfill_offset", 0).apply();
+            return Result.success();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Result.retry();
+        } catch (Exception e) {
+            android.util.Log.w("AnalitikaBackfill", "Backfill batch will resume later", e);
+            return Result.retry();
+        }
+    }
+
+    private void downloadTicker(Context context, String ticker) throws Exception {
+        Calendar calendar = Calendar.getInstance();
+        calendar.add(Calendar.DAY_OF_YEAR, -420);
+        String from = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.getTime());
+        TreeMap<String, JSONArray> candles = new TreeMap<>();
+        int received = 0, rejected = 0;
+        for (int page = 0; page < MAX_PAGES; page++) {
+            String path = "/iss/engines/stock/markets/shares/securities/" +
+                URLEncoder.encode(ticker, "UTF-8") +
+                "/candles.json?from=" + from + "&interval=24&start=" + (page * PAGE_SIZE);
+            JSONObject response = getJson("https://iss.moex.com" + path);
+            JSONObject block = response.getJSONObject("candles");
+            JSONArray columns = block.getJSONArray("columns");
+            JSONArray rows = block.getJSONArray("data");
+            int bi = index(columns, "begin"), oi = index(columns, "open"),
+                hi = index(columns, "high"), li = index(columns, "low"),
+                ci = index(columns, "close"), vi = index(columns, "volume");
+            if (bi < 0 || oi < 0 || hi < 0 || li < 0 || ci < 0 || vi < 0)
+                throw new IOException("MOEX candle columns missing for " + ticker);
+            received += rows.length();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONArray row = rows.optJSONArray(i);
+                if (row == null) { rejected++; continue; }
+                String begin = row.optString(bi, "").trim();
+                double open = row.optDouble(oi, Double.NaN), high = row.optDouble(hi, Double.NaN),
+                    low = row.optDouble(li, Double.NaN), close = row.optDouble(ci, Double.NaN),
+                    volume = row.optDouble(vi, Double.NaN);
+                if (begin.isEmpty() || !Double.isFinite(open) || !Double.isFinite(high) ||
+                    !Double.isFinite(low) || !Double.isFinite(close) || !Double.isFinite(volume) ||
+                    open <= 0 || close <= 0 || high < low || high < Math.max(open, close) ||
+                    low > Math.min(open, close) || volume < 0) { rejected++; continue; }
+                candles.put(begin, new JSONArray().put(begin).put(open).put(high).put(low).put(close).put(volume));
+            }
+            if (rows.length() < PAGE_SIZE) break;
+            if (page == MAX_PAGES - 1) android.util.Log.i("AnalitikaBackfill", ticker + " reached page cap");
+        }
+        JSONArray valid = new JSONArray();
+        for (JSONArray row : candles.values()) valid.put(row);
+        int duplicates = Math.max(0, received - rejected - valid.length());
+        if (valid.length() > 0) {
+            ProsperityDatabase db = new ProsperityDatabase(context);
+            db.upsertCandles(ticker, 24, valid, received, rejected, duplicates);
+        }
+    }
+
+    private JSONObject getJson(String url) throws Exception {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(url).openConnection();
+            connection.setConnectTimeout(12000);
+            connection.setReadTimeout(25000);
+            connection.setRequestProperty("User-Agent", "Analitika-Android/3.14");
+            connection.setRequestProperty("Accept", "application/json");
+            int code = connection.getResponseCode();
+            if (code != 200) throw new IOException("MOEX HTTP " + code);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = connection.getInputStream()) {
+                byte[] buffer = new byte[8192]; int n;
+                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+            }
+            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private int index(JSONArray columns, String name) {
+        for (int i = 0; i < columns.length(); i++) if (name.equals(columns.optString(i))) return i;
+        return -1;
+    }
 }
 ''', encoding="utf-8")
 
@@ -1165,6 +1305,21 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             return c.moveToFirst() ? Long.parseLong(c.getString(0)) : 0;
         } catch (Exception ignored) { return 0; }
         finally { if (c != null) c.close(); }
+    }
+
+    // Stable ordered catalog for resumable background history downloads.
+    public java.util.ArrayList<String> getSecurityTickers() {
+        java.util.ArrayList<String> tickers = new java.util.ArrayList<>();
+        SQLiteDatabase db = getReadableDatabase();
+        android.database.Cursor c = null;
+        try {
+            c = db.rawQuery("SELECT ticker FROM securities WHERE ticker IS NOT NULL AND ticker<>'' ORDER BY ticker", null);
+            while (c.moveToNext()) tickers.add(c.getString(0));
+        } finally {
+            if (c != null) c.close();
+            close();
+        }
+        return tickers;
     }
 
     private int findColumn(JSONArray columns, String name) {
