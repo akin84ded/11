@@ -170,17 +170,19 @@ public class MainActivity extends Activity {
         int offset = prefs.getInt("candle_backfill_offset", 0);
         String lastTicker = prefs.getString("candle_backfill_last_ticker", "");
         long lastSuccess = prefs.getLong("candle_backfill_last_success", 0);
+        int completedPasses = prefs.getInt("candle_backfill_completed_passes", 0);
         String lastError = prefs.getString("candle_backfill_last_error", "");
+        String lastErrorTicker = prefs.getString("candle_backfill_last_error_ticker", "");
         String updated = lastSuccess > 0
             ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(lastSuccess))
-            : "успешных циклов пока не было";
+            : "успешных обновлений пока не было";
         int percent = total > 0 ? Math.min(100, Math.max(0, (int)(100L * offset / total))) : 0;
         String progressText = total > 0
-            ? "Обработано в текущем проходе: " + offset + " из " + total + " (" + percent + "%)."
+            ? "Завершено полных проходов: " + completedPasses + ". Текущий проход: " + offset + " из " + total + " (" + percent + "%)."
             : "Каталог пока не загружен или ещё не сохранён в базе.";
         String message = progressText + "\nПоследний тикер: " + (lastTicker.isEmpty() ? "—" : lastTicker) +
             "\nПоследнее успешное обновление: " + updated;
-        if (!lastError.isEmpty()) message += "\nПоследняя ошибка: " + lastError;
+        if (!lastError.isEmpty()) message += "\nОшибка в " + (lastErrorTicker.isEmpty() ? "инструменте" : lastErrorTicker) + ": " + lastError;
         backfillStatus.setText(message);
     }
 
@@ -880,8 +882,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 31', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.11"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 32', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.12"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1056,7 +1058,9 @@ public class CandleBackfillWorker extends Worker {
                 if (tickers.isEmpty()) return Result.retry();
                 JSONArray snapshot = new JSONArray();
                 for (String value : tickers) snapshot.put(value);
-                progress.edit().putString("candle_backfill_queue", snapshot.toString()).apply();
+                progress.edit().putString("candle_backfill_queue", snapshot.toString())
+                    .remove("candle_backfill_last_error")
+                    .remove("candle_backfill_last_error_ticker").apply();
             }
             int offset = progress.getInt("candle_backfill_offset", 0);
             if (offset < 0 || offset >= tickers.size()) offset = 0;
@@ -1066,9 +1070,7 @@ public class CandleBackfillWorker extends Worker {
                 String ticker = tickers.get(offset);
                 try {
                     downloadTicker(context, ticker);
-                    progress.edit().putLong("candle_backfill_last_success", System.currentTimeMillis())
-                        .remove("candle_backfill_last_error")
-                        .remove("candle_backfill_last_error_ticker").apply();
+                    progress.edit().putLong("candle_backfill_last_success", System.currentTimeMillis()).apply();
                 } catch (Exception tickerError) {
                     String detail = tickerError.getMessage() == null ? tickerError.getClass().getSimpleName() : tickerError.getMessage();
                     if (detail.length() > 180) detail = detail.substring(0, 180);
