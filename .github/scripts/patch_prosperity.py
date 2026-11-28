@@ -450,6 +450,7 @@ public class MainActivity extends Activity {
         Calendar cal=Calendar.getInstance(); cal.add(Calendar.DAY_OF_YEAR,-days);
         String from=String.format(Locale.US,"%tF",cal);
         ArrayList<Candle> result=new ArrayList<>();
+        int receivedRows=0, rejectedRows=0;
         for(int page=0;page<10;page++) {
             String path="/iss/engines/stock/markets/shares/securities/"+URLEncoder.encode(stock.ticker,"UTF-8")+"/candles.json?from="+from+"&interval="+interval+"&start="+(page*500);
             JSONObject data=null; Exception last=null;
@@ -470,8 +471,10 @@ public class MainActivity extends Activity {
             JSONObject block=data.getJSONObject("candles"); JSONArray cols=block.getJSONArray("columns"),rows=block.getJSONArray("data");
             int ci=column(cols,"close"),hi=column(cols,"high"),lo=column(cols,"low"),oi=column(cols,"open"),vi=column(cols,"volume"),di=column(cols,"begin");
             if(ci<0)throw new IOException("В ответе MOEX нет поля close");
+            receivedRows += rows.length();
             for(int i=0;i<rows.length();i++) {
-                JSONArray r=rows.getJSONArray(i);if(r.isNull(ci))continue;
+                JSONArray r=rows.getJSONArray(i);
+                if(r==null || r.isNull(ci)) { rejectedRows++; continue; }
                 Candle x=new Candle();x.close=r.optDouble(ci);x.high=hi>=0?r.optDouble(hi):x.close;x.low=lo>=0?r.optDouble(lo):x.close;
                 x.open=oi>=0?r.optDouble(oi):x.close;x.volume=vi>=0?r.optDouble(vi):0;x.date=di>=0?r.optString(di):"";
                 // Reject malformed candles before they enter indicators or persistent history.
@@ -480,7 +483,7 @@ public class MainActivity extends Activity {
                     !Double.isFinite(x.low) || !Double.isFinite(x.close) ||
                     !Double.isFinite(x.volume) || x.close <= 0 || x.open <= 0 ||
                     x.high < x.low || x.high < Math.max(x.open, x.close) ||
-                    x.low > Math.min(x.open, x.close) || x.volume < 0) continue;
+                    x.low > Math.min(x.open, x.close) || x.volume < 0) { rejectedRows++; continue; }
                 result.add(x);
             }
             if(rows.length()<500)break;
@@ -488,6 +491,7 @@ public class MainActivity extends Activity {
         // Sort and deduplicate by MOEX candle begin timestamp before analysis/storage.
         TreeMap<String,Candle> ordered = new TreeMap<>();
         for (Candle candle : result) ordered.put(candle.date, candle);
+        int duplicateRows = result.size() - ordered.size();
         result.clear();
         result.addAll(ordered.values());
         // Persist validated candles locally; a failed network refresh never erases prior history.
@@ -497,7 +501,7 @@ public class MainActivity extends Activity {
                 .put(candle.low).put(candle.close).put(candle.volume));
         }
         ProsperityDatabase historyDb = new ProsperityDatabase(this);
-        try { historyDb.upsertCandles(stock.ticker, interval, storedRows); }
+        try { historyDb.upsertCandles(stock.ticker, interval, storedRows, receivedRows, rejectedRows, duplicateRows); }
         finally { historyDb.close(); }
         return result;
     }
@@ -840,8 +844,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 26', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.6"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 27', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.7"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1064,7 +1068,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
 
     // Upsert historical OHLCV rows. Composite key makes repeated downloads idempotent.
     // Row layout: [begin, open, high, low, close, volume].
-    public void upsertCandles(String ticker, int interval, JSONArray rows) {
+    public void upsertCandles(String ticker, int interval, JSONArray rows, int receivedRows, int rejectedRows, int duplicateRows) {
         if (ticker == null || ticker.trim().isEmpty() || rows == null || rows.length() == 0) return;
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
@@ -1098,11 +1102,22 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             meta.put("meta_value", String.valueOf(rows.length()));
             meta.put("updated_at", now);
             db.insertWithOnConflict("data_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE);
+            saveMeta(db, "candles_received_" + ticker + "_" + interval, String.valueOf(receivedRows), now);
+            saveMeta(db, "candles_rejected_" + ticker + "_" + interval, String.valueOf(rejectedRows), now);
+            saveMeta(db, "candles_duplicates_" + ticker + "_" + interval, String.valueOf(duplicateRows), now);
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
             close();
         }
+    }
+
+    private void saveMeta(SQLiteDatabase db, String key, String value, long now) {
+        ContentValues meta = new ContentValues();
+        meta.put("meta_key", key);
+        meta.put("meta_value", value);
+        meta.put("updated_at", now);
+        db.insertWithOnConflict("data_meta", null, meta, SQLiteDatabase.CONFLICT_REPLACE);
     }
 
     // Reports persisted coverage and the last successful refresh without inferring missing trading sessions.
@@ -1127,7 +1142,12 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                 String refreshed = updated > 0
                     ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(updated))
                     : "время обновления неизвестно";
-                summary = count + " свечей; диапазон " + first + " — " + last + "; последнее обновление: " + refreshed;
+                long received = readMetaLong(db, "candles_received_" + ticker + "_" + interval);
+                long rejected = readMetaLong(db, "candles_rejected_" + ticker + "_" + interval);
+                long duplicates = readMetaLong(db, "candles_duplicates_" + ticker + "_" + interval);
+                summary = count + " свечей; диапазон " + first + " — " + last +
+                    "; получено строк: " + received + ", отклонено: " + rejected +
+                    ", дубликатов: " + duplicates + "; последнее обновление: " + refreshed;
             }
         } catch (Exception ignored) {
             summary = "не удалось прочитать локальную историю";
@@ -1136,6 +1156,15 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             close();
         }
         return summary;
+    }
+
+    private long readMetaLong(SQLiteDatabase db, String key) {
+        android.database.Cursor c = null;
+        try {
+            c = db.rawQuery("SELECT meta_value FROM data_meta WHERE meta_key=?", new String[]{key});
+            return c.moveToFirst() ? Long.parseLong(c.getString(0)) : 0;
+        } catch (Exception ignored) { return 0; }
+        finally { if (c != null) c.close(); }
     }
 
     private int findColumn(JSONArray columns, String name) {
