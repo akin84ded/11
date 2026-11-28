@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
     private final ArrayList<Holding> holdings = new ArrayList<>();
     private AutoCompleteTextView search;
     private ArrayAdapter<String> searchAdapter;
-    private TextView status;
+    private TextView status, backfillStatus;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ArrayList<Stock> stocks = new ArrayList<>();
     private static final String CACHE = "quotes_cache";
@@ -136,6 +136,14 @@ public class MainActivity extends Activity {
         Button update = new Button(this); update.setText("Обновить котировки из интернета");
         root.addView(update);
         status = text("Котировки загружаются…", 13, false); root.addView(status);
+        root.addView(text("Загрузка исторических данных", 19, true));
+        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 4 инструментов за цикл, история до 420 дней. Работает при подключении к сети.", 12, false));
+        backfillStatus = text("Состояние загрузки будет показано после обновления.", 13, false);
+        root.addView(backfillStatus);
+        Button refreshBackfill = new Button(this); refreshBackfill.setText("Обновить состояние загрузки");
+        root.addView(refreshBackfill);
+        refreshBackfill.setOnClickListener(v -> updateBackfillStatus());
+        updateBackfillStatus();
         root.addView(text("Аналитика рынка", 21, true));
         analytics = new LinearLayout(this); analytics.setOrientation(LinearLayout.VERTICAL);
         root.addView(analytics);
@@ -154,6 +162,26 @@ public class MainActivity extends Activity {
         find.setOnClickListener(v -> render(search.getText().toString()));
         search.setOnEditorActionListener((v,a,e) -> { render(search.getText().toString()); return true; });
         update.setOnClickListener(v -> refreshQuotes());
+    }
+
+    private void updateBackfillStatus() {
+        if (backfillStatus == null || prefs == null) return;
+        int total = prefs.getInt("candle_backfill_catalog_size", 0);
+        int offset = prefs.getInt("candle_backfill_offset", 0);
+        String lastTicker = prefs.getString("candle_backfill_last_ticker", "");
+        long lastSuccess = prefs.getLong("candle_backfill_last_success", 0);
+        String lastError = prefs.getString("candle_backfill_last_error", "");
+        String updated = lastSuccess > 0
+            ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(lastSuccess))
+            : "успешных циклов пока не было";
+        int percent = total > 0 ? Math.min(100, Math.max(0, (int)(100L * offset / total))) : 0;
+        String progressText = total > 0
+            ? "Обработано в текущем проходе: " + offset + " из " + total + " (" + percent + "%)."
+            : "Каталог пока не загружен или ещё не сохранён в базе.";
+        String message = progressText + "\\nПоследний тикер: " + (lastTicker.isEmpty() ? "—" : lastTicker) +
+            "\\nПоследнее успешное обновление: " + updated;
+        if (!lastError.isEmpty()) message += "\\nПоследняя ошибка: " + lastError;
+        backfillStatus.setText(message);
     }
 
     private void showCached() {
@@ -852,8 +880,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 28', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.8"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 29', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.9"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1008,6 +1036,7 @@ public class CandleBackfillWorker extends Worker {
     @Override public Result doWork() {
         Context context = getApplicationContext();
         SharedPreferences progress = context.getSharedPreferences("prosperity", Context.MODE_PRIVATE);
+        progress.edit().putLong("candle_backfill_last_attempt", System.currentTimeMillis()).apply();
         try {
             ArrayList<String> tickers = new ProsperityDatabase(context).getSecurityTickers();
             if (tickers.isEmpty()) return Result.retry();
@@ -1023,7 +1052,8 @@ public class CandleBackfillWorker extends Worker {
                 progress.edit().putInt("candle_backfill_offset", offset)
                     .putInt("candle_backfill_catalog_size", tickers.size())
                     .putString("candle_backfill_last_ticker", ticker)
-                    .putLong("candle_backfill_last_success", System.currentTimeMillis()).apply();
+                    .putLong("candle_backfill_last_success", System.currentTimeMillis())
+                    .remove("candle_backfill_last_error").apply();
                 setProgressAsync(new androidx.work.Data.Builder()
                     .putInt("processed_in_batch", processed)
                     .putInt("catalog_size", tickers.size())
@@ -1036,6 +1066,9 @@ public class CandleBackfillWorker extends Worker {
             Thread.currentThread().interrupt();
             return Result.retry();
         } catch (Exception e) {
+            String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            if (detail.length() > 180) detail = detail.substring(0, 180);
+            progress.edit().putString("candle_backfill_last_error", detail).apply();
             android.util.Log.w("AnalitikaBackfill", "Backfill batch will resume later", e);
             return Result.retry();
         }
@@ -1080,10 +1113,8 @@ public class CandleBackfillWorker extends Worker {
         JSONArray valid = new JSONArray();
         for (JSONArray row : candles.values()) valid.put(row);
         int duplicates = Math.max(0, received - rejected - valid.length());
-        if (valid.length() > 0) {
-            ProsperityDatabase db = new ProsperityDatabase(context);
-            db.upsertCandles(ticker, 24, valid, received, rejected, duplicates);
-        }
+        ProsperityDatabase db = new ProsperityDatabase(context);
+        db.upsertCandles(ticker, 24, valid, received, rejected, duplicates);
     }
 
     private JSONObject getJson(String url) throws Exception {
@@ -1209,7 +1240,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
     // Upsert historical OHLCV rows. Composite key makes repeated downloads idempotent.
     // Row layout: [begin, open, high, low, close, volume].
     public void upsertCandles(String ticker, int interval, JSONArray rows, int receivedRows, int rejectedRows, int duplicateRows) {
-        if (ticker == null || ticker.trim().isEmpty() || rows == null || rows.length() == 0) return;
+        if (ticker == null || ticker.trim().isEmpty() || rows == null) return;
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
