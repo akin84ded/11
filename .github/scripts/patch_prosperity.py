@@ -460,7 +460,7 @@ public class MainActivity extends Activity {
                 String path="/iss/securities/"+URLEncoder.encode(stock.ticker,"UTF-8")+".json?iss.meta=off&iss.only=description,boards";
                 c=(HttpURLConnection)new URL("https://iss.moex.com"+path).openConnection();
                 c.setConnectTimeout(12000); c.setReadTimeout(18000);
-                c.setRequestProperty("User-Agent","MOS-Prosperity-Android/3.13");
+                c.setRequestProperty("User-Agent","Analitika-Android/3.14");
                 c.setRequestProperty("Accept","application/json");
                 int code=c.getResponseCode();
                 if(code!=200)throw new IOException("MOEX ISS HTTP "+code);
@@ -777,7 +777,7 @@ network_xml.write_text("""<?xml version="1.0" encoding="utf-8"?>
 """, encoding="utf-8")
 strings.parent.mkdir(parents=True, exist_ok=True)
 strings.write_text("""<resources>
-    <string name="app_name">Процветание</string>
+    <string name="app_name">Аналитика</string>
 </resources>
 """, encoding="utf-8")
 if gradle.exists():
