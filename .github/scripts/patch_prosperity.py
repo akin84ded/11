@@ -1367,6 +1367,8 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                 values.put("updated_at", now);
                 valid.add(values);
             }
+            // Never replace a complete cached calendar with a partially parsed response.
+            if (valid.size() != rows.length()) return 0;
             if (!valid.isEmpty()) {
                 db.delete("stock_calendar", null, null);
                 for (ContentValues values : valid) {
