@@ -203,32 +203,70 @@ public class MainActivity extends Activity {
         java.util.Calendar tillCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Europe/Moscow"));
         java.util.Calendar fromCal = (java.util.Calendar)tillCal.clone();
         fromCal.add(java.util.Calendar.DAY_OF_YEAR, -420);
-        String from = fmt.format(fromCal.getTime());
-        String till = fmt.format(tillCal.getTime());
-        String endpoint = "https://iss.moex.com/iss/calendars/stock.json?show_all_days=1&from=" +
-            from + "&till=" + till + "&iss.only=off_days&off_days.columns=tradedate,is_traded,reason";
-        HttpURLConnection connection = null;
-        try {
-            connection = (HttpURLConnection)new URL(endpoint).openConnection();
-            connection.setConnectTimeout(12000);
-            connection.setReadTimeout(25000);
-            connection.setRequestProperty("User-Agent", "Analitika-Android/1.0");
-            connection.setRequestProperty("Accept", "application/json");
-            int code = connection.getResponseCode();
-            if (code != 200) throw new IOException("MOEX calendar HTTP " + code);
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (InputStream in = connection.getInputStream()) {
-                byte[] buffer = new byte[8192]; int count;
-                while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+        java.util.Calendar cursor = (java.util.Calendar)fromCal.clone();
+        JSONArray combinedRows = new JSONArray();
+        JSONArray combinedColumns = new JSONArray();
+        combinedColumns.put("tradedate");
+        combinedColumns.put("is_traded");
+        combinedColumns.put("reason");
+        while (!cursor.after(tillCal)) {
+            java.util.Calendar chunkEnd = (java.util.Calendar)cursor.clone();
+            chunkEnd.set(java.util.Calendar.MONTH, java.util.Calendar.DECEMBER);
+            chunkEnd.set(java.util.Calendar.DAY_OF_MONTH, 31);
+            if (chunkEnd.after(tillCal)) chunkEnd = (java.util.Calendar)tillCal.clone();
+            String from = fmt.format(cursor.getTime());
+            String till = fmt.format(chunkEnd.getTime());
+            String endpoint = "https://iss.moex.com/iss/calendars/stock.json?show_all_days=1&from=" +
+                from + "&till=" + till + "&iss.only=off_days&off_days.columns=tradedate,is_traded,reason";
+            HttpURLConnection connection = null;
+            try {
+                connection = (HttpURLConnection)new URL(endpoint).openConnection();
+                connection.setConnectTimeout(12000);
+                connection.setReadTimeout(25000);
+                connection.setRequestProperty("User-Agent", "Analitika-Android/1.0");
+                connection.setRequestProperty("Accept", "application/json");
+                int code = connection.getResponseCode();
+                if (code != 200) throw new IOException("MOEX calendar HTTP " + code + " for " + from + ".." + till);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                try (InputStream in = connection.getInputStream()) {
+                    byte[] buffer = new byte[8192]; int count;
+                    while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+                }
+                JSONObject response = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+                JSONObject block = response.optJSONObject("off_days");
+                JSONArray columns = block == null ? null : block.optJSONArray("columns");
+                JSONArray rows = block == null ? null : block.optJSONArray("data");
+                if (columns == null || rows == null || rows.length() == 0)
+                    throw new IOException("MOEX calendar returned no dates for " + from + ".." + till);
+                int dateIndex = -1, tradedIndex = -1, reasonIndex = -1;
+                for (int i=0; i<columns.length(); i++) {
+                    String name = columns.optString(i);
+                    if ("tradedate".equals(name)) dateIndex=i;
+                    else if ("is_traded".equals(name)) tradedIndex=i;
+                    else if ("reason".equals(name)) reasonIndex=i;
+                }
+                if (dateIndex < 0 || tradedIndex < 0 || reasonIndex < 0)
+                    throw new IOException("Unexpected MOEX calendar columns for " + from + ".." + till);
+                for (int i=0; i<rows.length(); i++) {
+                    JSONArray source = rows.optJSONArray(i);
+                    if (source == null) continue;
+                    JSONArray row = new JSONArray();
+                    row.put(source.opt(dateIndex));
+                    row.put(source.opt(tradedIndex));
+                    row.put(source.opt(reasonIndex));
+                    combinedRows.put(row);
+                }
+            } finally {
+                if (connection != null) connection.disconnect();
             }
-            JSONObject response = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
-            JSONObject block = response.optJSONObject("off_days");
-            if (block == null || block.optJSONArray("data") == null || block.getJSONArray("data").length() == 0)
-                throw new IOException("MOEX calendar returned no dates");
-            return block;
-        } finally {
-            if (connection != null) connection.disconnect();
+            cursor = (java.util.Calendar)chunkEnd.clone();
+            cursor.add(java.util.Calendar.DAY_OF_YEAR, 1);
         }
+        if (combinedRows.length() == 0) throw new IOException("MOEX calendar returned no dates");
+        JSONObject combined = new JSONObject();
+        combined.put("columns", combinedColumns);
+        combined.put("data", combinedRows);
+        return combined;
     }
 
     private void updateCandleQualityStatus() {
@@ -241,8 +279,10 @@ public class MainActivity extends Activity {
                 String calendarWarning = "";
                 try {
                     JSONObject calendar = fetchStockCalendar();
+                    int expected = calendar.getJSONArray("data").length();
                     int saved = db.replaceStockCalendar(calendar.getJSONArray("columns"), calendar.getJSONArray("data"));
-                    if (saved == 0) throw new IOException("MOEX calendar contained no valid trading dates");
+                    if (saved == 0 || saved != expected)
+                        throw new IOException("MOEX calendar validation failed: expected " + expected + ", saved " + saved);
                 } catch (Exception calendarError) {
                     calendarWarning = "\nКалендарь MOEX не обновлён: " +
                         (calendarError.getMessage()==null?calendarError.getClass().getSimpleName():calendarError.getMessage()) +
@@ -952,8 +992,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 37', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.17"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 38', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.18"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
