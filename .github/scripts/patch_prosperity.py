@@ -906,8 +906,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 35', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.15"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 36', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.16"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1423,7 +1423,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
         finally { if (c != null) c.close(); }
     }
 
-    // Aggregate daily-candle quality audit. Seven calendar days avoids flagging ordinary weekends.
+    // Aggregate daily-candle quality audit and latest per-ticker ingestion counters.
     public String getCandleQualityReport(int interval) {
         SQLiteDatabase db = getReadableDatabase();
         android.database.Cursor c = null;
@@ -1433,41 +1433,73 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                 "SELECT COUNT(*), " +
                 "SUM(CASE WHEN COALESCE(x.candle_count,0)=0 THEN 1 ELSE 0 END), " +
                 "SUM(CASE WHEN x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','-7 day') THEN 1 ELSE 0 END), " +
-                "SUM(CASE WHEN COALESCE(CAST(m.meta_value AS INTEGER),0)>0 THEN 1 ELSE 0 END) " +
+                "SUM(CASE WHEN COALESCE(CAST(r.meta_value AS INTEGER),0)>0 THEN 1 ELSE 0 END), " +
+                "COALESCE(SUM(COALESCE(CAST(q.meta_value AS INTEGER),0)),0), " +
+                "COALESCE(SUM(COALESCE(CAST(r.meta_value AS INTEGER),0)),0), " +
+                "COALESCE(SUM(COALESCE(CAST(d.meta_value AS INTEGER),0)),0), " +
+                "SUM(CASE WHEN COALESCE(CAST(d.meta_value AS INTEGER),0)>0 THEN 1 ELSE 0 END) " +
                 "FROM securities s LEFT JOIN (" +
                 " SELECT ticker, COUNT(*) AS candle_count, MAX(begin) AS last_begin " +
                 " FROM candles WHERE interval=? GROUP BY ticker" +
                 ") x ON x.ticker=s.ticker " +
-                "LEFT JOIN data_meta m ON m.meta_key=('candles_rejected_'||s.ticker||'_'||?)",
-                new String[]{String.valueOf(interval), String.valueOf(interval)});
-            long total=0, empty=0, stale=0, rejected=0;
+                "LEFT JOIN data_meta r ON r.meta_key=('candles_rejected_'||s.ticker||'_'||?) " +
+                "LEFT JOIN data_meta q ON q.meta_key=('candles_received_'||s.ticker||'_'||?) " +
+                "LEFT JOIN data_meta d ON d.meta_key=('candles_duplicates_'||s.ticker||'_'||?)",
+                new String[]{String.valueOf(interval), String.valueOf(interval),
+                    String.valueOf(interval), String.valueOf(interval)});
+            long total=0, empty=0, stale=0, rejectedTickers=0;
+            long receivedRows=0, rejectedRows=0, duplicateRows=0, duplicateTickers=0;
             if (c.moveToFirst()) {
-                total=c.getLong(0); empty=c.getLong(1); stale=c.getLong(2); rejected=c.getLong(3);
+                total=c.getLong(0); empty=c.getLong(1); stale=c.getLong(2);
+                rejectedTickers=c.getLong(3); receivedRows=c.getLong(4);
+                rejectedRows=c.getLong(5); duplicateRows=c.getLong(6);
+                duplicateTickers=c.getLong(7);
             }
             report.append("Инструментов в каталоге: ").append(total)
                 .append("\nБез дневной истории: ").append(empty)
                 .append("\nПоследняя свеча старше 7 дней: ").append(stale)
-                .append("\nЕсть отклонённые строки MOEX: ").append(rejected);
+                .append("\nИнструментов с отклонёнными строками: ").append(rejectedTickers)
+                .append("\nИнструментов с дубликатами: ").append(duplicateTickers)
+                .append("\nВ последних загрузках по тикерам: получено строк ").append(receivedRows)
+                .append(", отклонено ").append(rejectedRows)
+                .append(", дубликатов ").append(duplicateRows);
             c.close(); c=null;
             android.database.Cursor samples = null;
             try {
                 samples = db.rawQuery(
-                    "SELECT s.ticker, CASE WHEN COALESCE(x.candle_count,0)=0 THEN 'нет истории' ELSE 'устарела' END " +
+                    "SELECT s.ticker, " +
+                    "CASE WHEN COALESCE(x.candle_count,0)=0 THEN 'нет истории' " +
+                    "WHEN substr(x.last_begin,1,10)<date('now','-7 day') THEN 'устарела' " +
+                    "ELSE 'проверить загрузку' END, " +
+                    "COALESCE(CAST(r.meta_value AS INTEGER),0), " +
+                    "COALESCE(CAST(d.meta_value AS INTEGER),0) " +
                     "FROM securities s LEFT JOIN (" +
                     " SELECT ticker, COUNT(*) AS candle_count, MAX(begin) AS last_begin " +
                     " FROM candles WHERE interval=? GROUP BY ticker" +
                     ") x ON x.ticker=s.ticker " +
-                    "WHERE COALESCE(x.candle_count,0)=0 OR (x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','-7 day')) " +
-                    "ORDER BY CASE WHEN COALESCE(x.candle_count,0)=0 THEN 0 ELSE 1 END, s.ticker LIMIT 12",
-                    new String[]{String.valueOf(interval)});
+                    "LEFT JOIN data_meta r ON r.meta_key=('candles_rejected_'||s.ticker||'_'||?) " +
+                    "LEFT JOIN data_meta d ON d.meta_key=('candles_duplicates_'||s.ticker||'_'||?) " +
+                    "WHERE COALESCE(x.candle_count,0)=0 " +
+                    "OR (x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','-7 day')) " +
+                    "OR COALESCE(CAST(r.meta_value AS INTEGER),0)>0 " +
+                    "OR COALESCE(CAST(d.meta_value AS INTEGER),0)>0 " +
+                    "ORDER BY CASE WHEN COALESCE(x.candle_count,0)=0 THEN 0 " +
+                    "WHEN x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','-7 day') THEN 1 ELSE 2 END, s.ticker LIMIT 12",
+                    new String[]{String.valueOf(interval), String.valueOf(interval), String.valueOf(interval)});
                 StringBuilder examples = new StringBuilder();
                 while (samples.moveToNext()) {
                     if (examples.length()>0) examples.append(", ");
                     examples.append(samples.getString(0)).append(" — ").append(samples.getString(1));
+                    long rejected = samples.getLong(2), duplicates = samples.getLong(3);
+                    if (rejected>0 || duplicates>0) {
+                        examples.append(" (отклонено: ").append(rejected)
+                            .append(", дубликатов: ").append(duplicates).append(")");
+                    }
                 }
                 if (examples.length()>0) report.append("\nПримеры: ").append(examples);
             } finally { if (samples!=null) samples.close(); }
-            report.append("\nПорог — 7 календарных дней; отдельные торговые пропуски пока не диагностируются.");
+            report.append("\nСчётчики относятся к последнему запросу истории для каждого тикера, не к накопительным итогам.")
+                .append("\nПорог устаревания — 7 календарных дней; отдельные торговые пропуски пока не диагностируются.");
         } catch (Exception e) {
             report.setLength(0);
             report.append("Ошибка аудита истории: ").append(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
