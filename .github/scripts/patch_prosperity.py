@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
     private final ArrayList<Holding> holdings = new ArrayList<>();
     private AutoCompleteTextView search;
     private ArrayAdapter<String> searchAdapter;
-    private TextView status, backfillStatus;
+    private TextView status, backfillStatus, candleQualityStatus;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final ArrayList<Stock> stocks = new ArrayList<>();
     private static final String CACHE = "quotes_cache";
@@ -144,6 +144,14 @@ public class MainActivity extends Activity {
         root.addView(refreshBackfill);
         refreshBackfill.setOnClickListener(v -> updateBackfillStatus());
         updateBackfillStatus();
+        root.addView(text("Контроль качества дневной истории", 19, true));
+        root.addView(text("Сводная проверка локальных свечей по каталогу. Устаревшей считается последняя свеча старше 7 календарных дней — это консервативный порог, не проверка каждого торгового дня.", 12, false));
+        candleQualityStatus = text("Проверка качества ещё не выполнена.", 13, false);
+        root.addView(candleQualityStatus);
+        Button refreshQuality = new Button(this); refreshQuality.setText("Проверить качество истории");
+        root.addView(refreshQuality);
+        refreshQuality.setOnClickListener(v -> updateCandleQualityStatus());
+        updateCandleQualityStatus();
         root.addView(text("Аналитика рынка", 21, true));
         analytics = new LinearLayout(this); analytics.setOrientation(LinearLayout.VERTICAL);
         root.addView(analytics);
@@ -186,6 +194,20 @@ public class MainActivity extends Activity {
             "\nПоследнее успешное обновление: " + updated;
         if (!lastError.isEmpty()) message += "\nОшибка в " + (lastErrorTicker.isEmpty() ? "инструменте" : lastErrorTicker) + ": " + lastError;
         backfillStatus.setText(message);
+    }
+
+    private void updateCandleQualityStatus() {
+        if (candleQualityStatus == null) return;
+        candleQualityStatus.setText("Проверяю локальную историю…");
+        io.execute(() -> {
+            String report;
+            ProsperityDatabase db = new ProsperityDatabase(this);
+            try { report = db.getCandleQualityReport(24); }
+            catch (Exception e) { report = "Не удалось выполнить аудит: " + e.getMessage(); }
+            finally { db.close(); }
+            final String result = report;
+            runOnUiThread(() -> { if (candleQualityStatus != null) candleQualityStatus.setText(result); });
+        });
     }
 
     private void showCached() {
@@ -884,8 +906,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 33', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.13"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 34', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.14"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1399,6 +1421,58 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             return c.moveToFirst() ? Long.parseLong(c.getString(0)) : 0;
         } catch (Exception ignored) { return 0; }
         finally { if (c != null) c.close(); }
+    }
+
+    // Aggregate daily-candle quality audit. Seven calendar days avoids flagging ordinary weekends.
+    public String getCandleQualityReport(int interval) {
+        SQLiteDatabase db = getReadableDatabase();
+        android.database.Cursor c = null;
+        StringBuilder report = new StringBuilder();
+        try {
+            c = db.rawQuery(
+                "SELECT COUNT(*), " +
+                "SUM(CASE WHEN COALESCE(x.candle_count,0)=0 THEN 1 ELSE 0 END), " +
+                "SUM(CASE WHEN x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','-7 day') THEN 1 ELSE 0 END), " +
+                "SUM(CASE WHEN COALESCE(CAST(m.meta_value AS INTEGER),0)>0 THEN 1 ELSE 0 END) " +
+                "FROM securities s LEFT JOIN (" +
+                " SELECT ticker, COUNT(*) AS candle_count, MAX(begin) AS last_begin " +
+                " FROM candles WHERE interval=? GROUP BY ticker" +
+                ") x ON x.ticker=s.ticker " +
+                "LEFT JOIN data_meta m ON m.meta_key=('candles_rejected_'||s.ticker||'_'||?)",
+                new String[]{String.valueOf(interval), String.valueOf(interval)});
+            long total=0, empty=0, stale=0, rejected=0;
+            if (c.moveToFirst()) {
+                total=c.getLong(0); empty=c.getLong(1); stale=c.getLong(2); rejected=c.getLong(3);
+            }
+            report.append("Инструментов в каталоге: ").append(total)
+                .append("\\nБез дневной истории: ").append(empty)
+                .append("\\nПоследняя свеча старше 7 дней: ").append(stale)
+                .append("\\nЕсть отклонённые строки MOEX: ").append(rejected);
+            c.close(); c=null;
+            android.database.Cursor samples = null;
+            try {
+                samples = db.rawQuery(
+                    "SELECT s.ticker, CASE WHEN COALESCE(x.candle_count,0)=0 THEN 'нет истории' ELSE 'устарела' END " +
+                    "FROM securities s LEFT JOIN (" +
+                    " SELECT ticker, COUNT(*) AS candle_count, MAX(begin) AS last_begin " +
+                    " FROM candles WHERE interval=? GROUP BY ticker" +
+                    ") x ON x.ticker=s.ticker " +
+                    "WHERE COALESCE(x.candle_count,0)=0 OR (x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','-7 day')) " +
+                    "ORDER BY CASE WHEN COALESCE(x.candle_count,0)=0 THEN 0 ELSE 1 END, s.ticker LIMIT 12",
+                    new String[]{String.valueOf(interval)});
+                StringBuilder examples = new StringBuilder();
+                while (samples.moveToNext()) {
+                    if (examples.length()>0) examples.append(", ");
+                    examples.append(samples.getString(0)).append(" — ").append(samples.getString(1));
+                }
+                if (examples.length()>0) report.append("\\nПримеры: ").append(examples);
+            } finally { if (samples!=null) samples.close(); }
+            report.append("\\nПорог — 7 календарных дней; отдельные торговые пропуски пока не диагностируются.");
+        } catch (Exception e) {
+            report.setLength(0);
+            report.append("Ошибка аудита истории: ").append(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
+        } finally { if (c!=null) c.close(); }
+        return report.toString();
     }
 
     // Stable ordered catalog for resumable background history downloads.
