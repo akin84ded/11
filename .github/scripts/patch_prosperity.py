@@ -992,8 +992,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 38', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.18"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 39', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.19"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1657,6 +1657,38 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                         report.append("\nВозможные пропуски торговых дат внутри истории: ").append(missing)
                             .append(" по ").append(affected).append(" инструментам.");
                     } finally { if (gaps!=null) gaps.close(); }
+                    // Compare the latest stored daily candle with the last completed MOEX trading session.
+                    // This is a warning only: an illiquid instrument may legitimately have no trade on that session.
+                    android.database.Cursor freshness = null;
+                    try {
+                        freshness = db.rawQuery(
+                            "SELECT COUNT(*) FROM (" +
+                            " SELECT ticker, MAX(substr(begin,1,10)) AS last_date FROM candles WHERE interval=? GROUP BY ticker" +
+                            ") WHERE last_date < (" +
+                            " SELECT MAX(tradedate) FROM stock_calendar WHERE is_traded=1 AND tradedate<date('now')" +
+                            ")",
+                            new String[]{String.valueOf(interval)});
+                        long behind = freshness.moveToFirst() ? freshness.getLong(0) : 0;
+                        report.append("\\nИнструментов без свечи на последнюю завершённую торговую дату MOEX: ").append(behind)
+                            .append(" (возможное отставание, не доказательство пропуска сделки).");
+                    } finally { if (freshness!=null) freshness.close(); }
+                    android.database.Cursor freshnessSamples = null;
+                    try {
+                        freshnessSamples = db.rawQuery(
+                            "SELECT ticker, last_date FROM (" +
+                            " SELECT ticker, MAX(substr(begin,1,10)) AS last_date FROM candles WHERE interval=? GROUP BY ticker" +
+                            ") WHERE last_date < (" +
+                            " SELECT MAX(tradedate) FROM stock_calendar WHERE is_traded=1 AND tradedate<date('now')" +
+                            ") ORDER BY last_date LIMIT 8",
+                            new String[]{String.valueOf(interval)});
+                        StringBuilder behindExamples = new StringBuilder();
+                        while (freshnessSamples.moveToNext()) {
+                            if (behindExamples.length()>0) behindExamples.append(", ");
+                            behindExamples.append(freshnessSamples.getString(0)).append(" (последняя свеча ")
+                                .append(freshnessSamples.getString(1)).append(")");
+                        }
+                        if (behindExamples.length()>0) report.append("\\nПримеры отстающих: ").append(behindExamples);
+                    } finally { if (freshnessSamples!=null) freshnessSamples.close(); }
                     String calendarDate = calendarUpdated>0
                         ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(calendarUpdated))
                         : "время обновления неизвестно";
