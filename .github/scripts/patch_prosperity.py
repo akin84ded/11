@@ -906,8 +906,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 34', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.14"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 35', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.15"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1445,9 +1445,9 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                 total=c.getLong(0); empty=c.getLong(1); stale=c.getLong(2); rejected=c.getLong(3);
             }
             report.append("Инструментов в каталоге: ").append(total)
-                .append("\\nБез дневной истории: ").append(empty)
-                .append("\\nПоследняя свеча старше 7 дней: ").append(stale)
-                .append("\\nЕсть отклонённые строки MOEX: ").append(rejected);
+                .append("\nБез дневной истории: ").append(empty)
+                .append("\nПоследняя свеча старше 7 дней: ").append(stale)
+                .append("\nЕсть отклонённые строки MOEX: ").append(rejected);
             c.close(); c=null;
             android.database.Cursor samples = null;
             try {
@@ -1465,9 +1465,9 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                     if (examples.length()>0) examples.append(", ");
                     examples.append(samples.getString(0)).append(" — ").append(samples.getString(1));
                 }
-                if (examples.length()>0) report.append("\\nПримеры: ").append(examples);
+                if (examples.length()>0) report.append("\nПримеры: ").append(examples);
             } finally { if (samples!=null) samples.close(); }
-            report.append("\\nПорог — 7 календарных дней; отдельные торговые пропуски пока не диагностируются.");
+            report.append("\nПорог — 7 календарных дней; отдельные торговые пропуски пока не диагностируются.");
         } catch (Exception e) {
             report.setLength(0);
             report.append("Ошибка аудита истории: ").append(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
