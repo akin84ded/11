@@ -992,8 +992,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 39', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.19"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 40', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.20"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1665,7 +1665,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                             "SELECT COUNT(*) FROM (" +
                             " SELECT ticker, MAX(substr(begin,1,10)) AS last_date FROM candles WHERE interval=? GROUP BY ticker" +
                             ") WHERE last_date < (" +
-                            " SELECT MAX(tradedate) FROM stock_calendar WHERE is_traded=1 AND tradedate<date('now')" +
+                            " SELECT MAX(tradedate) FROM stock_calendar WHERE is_traded=1 AND tradedate <= CASE WHEN time('now','+3 hours') >= '23:55:00' THEN date('now','+3 hours') ELSE date('now','+3 hours','-1 day') END" +
                             ")",
                             new String[]{String.valueOf(interval)});
                         long behind = freshness.moveToFirst() ? freshness.getLong(0) : 0;
@@ -1678,7 +1678,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                             "SELECT ticker, last_date FROM (" +
                             " SELECT ticker, MAX(substr(begin,1,10)) AS last_date FROM candles WHERE interval=? GROUP BY ticker" +
                             ") WHERE last_date < (" +
-                            " SELECT MAX(tradedate) FROM stock_calendar WHERE is_traded=1 AND tradedate<date('now')" +
+                            " SELECT MAX(tradedate) FROM stock_calendar WHERE is_traded=1 AND tradedate <= CASE WHEN time('now','+3 hours') >= '23:55:00' THEN date('now','+3 hours') ELSE date('now','+3 hours','-1 day') END" +
                             ") ORDER BY last_date LIMIT 8",
                             new String[]{String.valueOf(interval)});
                         StringBuilder behindExamples = new StringBuilder();
