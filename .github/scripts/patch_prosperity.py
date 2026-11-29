@@ -196,14 +196,60 @@ public class MainActivity extends Activity {
         backfillStatus.setText(message);
     }
 
+    // Fetch the official MOEX stock-market calendar for the same rolling period as candle history.
+    private JSONObject fetchStockCalendar() throws Exception {
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("Europe/Moscow"));
+        java.util.Calendar tillCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Europe/Moscow"));
+        java.util.Calendar fromCal = (java.util.Calendar)tillCal.clone();
+        fromCal.add(java.util.Calendar.DAY_OF_YEAR, -420);
+        String from = fmt.format(fromCal.getTime());
+        String till = fmt.format(tillCal.getTime());
+        String endpoint = "https://iss.moex.com/iss/calendars/stock.json?show_all_days=1&from=" +
+            from + "&till=" + till + "&iss.only=off_days&off_days.columns=tradedate,is_traded,reason";
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection)new URL(endpoint).openConnection();
+            connection.setConnectTimeout(12000);
+            connection.setReadTimeout(25000);
+            connection.setRequestProperty("User-Agent", "Analitika-Android/1.0");
+            connection.setRequestProperty("Accept", "application/json");
+            int code = connection.getResponseCode();
+            if (code != 200) throw new IOException("MOEX calendar HTTP " + code);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = connection.getInputStream()) {
+                byte[] buffer = new byte[8192]; int count;
+                while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+            }
+            JSONObject response = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+            JSONObject block = response.optJSONObject("off_days");
+            if (block == null || block.optJSONArray("data") == null || block.getJSONArray("data").length() == 0)
+                throw new IOException("MOEX calendar returned no dates");
+            return block;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     private void updateCandleQualityStatus() {
         if (candleQualityStatus == null) return;
-        candleQualityStatus.setText("Проверяю локальную историю…");
+        candleQualityStatus.setText("Загружаю календарь MOEX и проверяю историю…");
         io.execute(() -> {
             String report;
             ProsperityDatabase db = new ProsperityDatabase(this);
-            try { report = db.getCandleQualityReport(24); }
-            catch (Exception e) { report = "Не удалось выполнить аудит: " + e.getMessage(); }
+            try {
+                String calendarWarning = "";
+                try {
+                    JSONObject calendar = fetchStockCalendar();
+                    int saved = db.replaceStockCalendar(calendar.getJSONArray("columns"), calendar.getJSONArray("data"));
+                    if (saved == 0) throw new IOException("MOEX calendar contained no valid trading dates");
+                } catch (Exception calendarError) {
+                    calendarWarning = "\nКалендарь MOEX не обновлён: " +
+                        (calendarError.getMessage()==null?calendarError.getClass().getSimpleName():calendarError.getMessage()) +
+                        ". Используется сохранённый календарь, если он есть; иначе — прежняя проверка по 7 дням.";
+                }
+                report = db.getCandleQualityReport(24) + calendarWarning;
+            } catch (Exception e) { report = "Не удалось выполнить аудит: " + e.getMessage(); }
             finally { db.close(); }
             final String result = report;
             runOnUiThread(() -> { if (candleQualityStatus != null) candleQualityStatus.setText(result); });
@@ -906,8 +952,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 36', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.16"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 37', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.17"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1218,7 +1264,7 @@ import java.util.Set;
 
 public final class ProsperityDatabase extends SQLiteOpenHelper {
     private static final String DB_NAME = "analitika.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
 
     public ProsperityDatabase(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
@@ -1251,6 +1297,50 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             "ON candles(ticker, interval, begin)");
         db.execSQL("CREATE TABLE IF NOT EXISTS data_meta (" +
             "meta_key TEXT PRIMARY KEY NOT NULL, meta_value TEXT, updated_at INTEGER NOT NULL)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS stock_calendar (" +
+            "tradedate TEXT PRIMARY KEY NOT NULL, is_traded INTEGER NOT NULL, reason TEXT, updated_at INTEGER NOT NULL)");
+    }
+
+    // Replace the cached official MOEX stock calendar atomically; an empty/invalid response never clears it.
+    public int replaceStockCalendar(JSONArray columns, JSONArray rows) {
+        int dateIndex = findColumn(columns, "tradedate");
+        int tradedIndex = findColumn(columns, "is_traded");
+        int reasonIndex = findColumn(columns, "reason");
+        if (dateIndex < 0 || tradedIndex < 0 || rows == null || rows.length() == 0) return 0;
+        SQLiteDatabase db = getWritableDatabase();
+        int saved = 0;
+        db.beginTransaction();
+        try {
+            long now = System.currentTimeMillis();
+            java.util.ArrayList<ContentValues> valid = new java.util.ArrayList<>();
+            for (int i=0; i<rows.length(); i++) {
+                JSONArray row = rows.optJSONArray(i);
+                if (row == null) continue;
+                String date = row.optString(dateIndex, "").trim();
+                if (!date.matches("\\d{4}-\\d{2}-\\d{2}") || row.isNull(tradedIndex)) continue;
+                int isTraded = row.optInt(tradedIndex, -1);
+                if (isTraded != 0 && isTraded != 1) continue;
+                ContentValues values = new ContentValues();
+                values.put("tradedate", date);
+                values.put("is_traded", isTraded);
+                if (reasonIndex >= 0 && !row.isNull(reasonIndex)) values.put("reason", row.optString(reasonIndex));
+                values.put("updated_at", now);
+                valid.add(values);
+            }
+            if (!valid.isEmpty()) {
+                db.delete("stock_calendar", null, null);
+                for (ContentValues values : valid) {
+                    db.insertWithOnConflict("stock_calendar", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                    saved++;
+                }
+                saveMeta(db, "stock_calendar_updated", String.valueOf(now), now);
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+            close();
+        }
+        return saved;
     }
 
     // Upserts the complete paginated MOEX catalog. Existing rows are not deleted on partial responses.
@@ -1498,8 +1588,45 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                 }
                 if (examples.length()>0) report.append("\nПримеры: ").append(examples);
             } finally { if (samples!=null) samples.close(); }
+            android.database.Cursor calendarInfo = null;
+            try {
+                calendarInfo = db.rawQuery("SELECT COUNT(*), MIN(tradedate), MAX(tradedate), MAX(updated_at) FROM stock_calendar", null);
+                if (calendarInfo.moveToFirst() && calendarInfo.getLong(0) > 0) {
+                    String calendarFrom = calendarInfo.getString(1), calendarTill = calendarInfo.getString(2);
+                    long calendarUpdated = calendarInfo.getLong(3);
+                    android.database.Cursor gaps = null;
+                    try {
+                        gaps = db.rawQuery(
+                            "SELECT COUNT(*), COALESCE(SUM(missing_count),0) FROM (" +
+                            " SELECT s.ticker, (" +
+                            "  SELECT COUNT(*) FROM stock_calendar cal WHERE cal.is_traded=1 " +
+                            "  AND cal.tradedate>substr(x.first_begin,1,10) AND cal.tradedate<substr(x.last_begin,1,10) " +
+                            "  AND NOT EXISTS (SELECT 1 FROM candles c2 WHERE c2.ticker=s.ticker AND c2.interval=? " +
+                            "   AND substr(c2.begin,1,10)=cal.tradedate)" +
+                            " ) AS missing_count " +
+                            " FROM securities s JOIN (" +
+                            "  SELECT ticker, MIN(begin) AS first_begin, MAX(begin) AS last_begin " +
+                            "  FROM candles WHERE interval=? GROUP BY ticker" +
+                            " ) x ON x.ticker=s.ticker" +
+                            ") WHERE missing_count>0",
+                            new String[]{String.valueOf(interval), String.valueOf(interval)});
+                        long affected = gaps.moveToFirst() ? gaps.getLong(0) : 0;
+                        long missing = gaps.moveToFirst() ? gaps.getLong(1) : 0;
+                        report.append("\nВозможные пропуски торговых дат внутри истории: ").append(missing)
+                            .append(" по ").append(affected).append(" инструментам.");
+                    } finally { if (gaps!=null) gaps.close(); }
+                    String calendarDate = calendarUpdated>0
+                        ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(calendarUpdated))
+                        : "время обновления неизвестно";
+                    report.append("\nКалендарь MOEX: ").append(calendarFrom).append(" — ").append(calendarTill)
+                        .append("; обновлён ").append(calendarDate)
+                        .append("\nПропуски — повод проверить историю: в отдельные дни у малоликвидной акции могло не быть сделок.");
+                } else {
+                    report.append("\nКалендарь MOEX пока не сохранён; проверка торговых пропусков недоступна.");
+                }
+            } finally { if (calendarInfo!=null) calendarInfo.close(); }
             report.append("\nСчётчики относятся к последнему запросу истории для каждого тикера, не к накопительным итогам.")
-                .append("\nПорог устаревания — 7 календарных дней; отдельные торговые пропуски пока не диагностируются.");
+                .append("\nПорог устаревания 7 дней оставлен как резервная проверка свежести.");
         } catch (Exception e) {
             report.setLength(0);
             report.append("Ошибка аудита истории: ").append(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
