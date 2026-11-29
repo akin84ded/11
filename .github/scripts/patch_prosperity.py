@@ -613,8 +613,7 @@ public class MainActivity extends Activity {
                     data=new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));break;
                 } catch(Exception e){last=e;} finally {if(c!=null)c.disconnect();}            }
             if(data==null) {
-                if(page==0)throw new IOException("Не удалось получить свечи интервала "+interval+": "+(last==null?"нет ответа":last.getMessage()));
-                break;
+                throw new IOException("Не удалось получить страницу "+(page+1)+" истории интервала "+interval+": "+(last==null?"нет ответа":last.getMessage())+". Частичная история не будет использована.");
             }
             JSONObject block=data.getJSONObject("candles"); JSONArray cols=block.getJSONArray("columns"),rows=block.getJSONArray("data");
             int ci=column(cols,"close"),hi=column(cols,"high"),lo=column(cols,"low"),oi=column(cols,"open"),vi=column(cols,"volume"),di=column(cols,"begin");
@@ -756,11 +755,11 @@ public class MainActivity extends Activity {
                 report.append(h==null?"Часовые данные временно недоступны: "+hourlyError:buildTimeframeSummary(h,"часовой график"));
                 report.append("\n\n=== КРАТКОСРОЧНАЯ КАРТИНА: 10 МИНУТ ===\n");
                 report.append(m==null?"10-минутные данные временно недоступны: "+tenError:buildTimeframeSummary(m,"10-минутный график"));
-                report.append("\\n\\n=== КАЧЕСТВО И ПОКРЫТИЕ ИСТОРИИ SQLITE ===\\n");
+                report.append("\n\n=== КАЧЕСТВО И ПОКРЫТИЕ ИСТОРИИ SQLITE ===\n");
                 ProsperityDatabase qualityDb = new ProsperityDatabase(this);
                 try {
-                    report.append("Дневной график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,24)).append("\\n");
-                    report.append("Часовой график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,60)).append("\\n");
+                    report.append("Дневной график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,24)).append("\n");
+                    report.append("Часовой график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,60)).append("\n");
                     report.append("10-минутный график: ").append(qualityDb.getCandleHistorySummary(stock.ticker,10));
                 } finally { qualityDb.close(); }
                 report.append("\n\nКАК ЧИТАТЬ СОВМЕСТНЫЙ СИГНАЛ\nДневной график показывает основной тренд, часовой — состояние движения внутри нескольких торговых сессий, 10-минутный — краткосрочный импульс и возможную точку входа. Наиболее согласованный сценарий — когда направления всех трёх периодов совпадают. Если периоды противоречат друг другу, это признак неопределённости: лучше дождаться подтверждения. Внутридневные колебания шумнее дневных и не должны перевешивать долгосрочную картину.");
@@ -788,10 +787,10 @@ public class MainActivity extends Activity {
                 double risk=entry-stop,reward=target-entry,rr=risk>0?reward/risk:0;
                 String rec=(score>=4&&p>s50&&r<75&&rr>=1.5)?"ПОКУПАТЬ ПОСЛЕ ПОДТВЕРЖДЕНИЯ":(score>=1&&r<80)?"ЖДАТЬ ОТКАТА / ПОДТВЕРЖДЕНИЯ":"НЕ ПОКУПАТЬ — СЛАБЫЙ ТРЕНД ИЛИ ПОВЫШЕННЫЙ РИСК";
                 c.entry=entry;c.stop=stop;c.target=target;c.score=score;c.recommendation=rec;savePlans();
-                String report="Период: "+c.period+"\\nСвечей: "+n+"; данные: "+a.get(0).date+" — "+a.get(n-1).date+
-                    "\\nТекущая цена: "+fmt(p)+" ₽\\nSMA20: "+fmt(s20)+" ₽; SMA50: "+fmt(s50)+" ₽; RSI14: "+fmt(r)+
-                    "\\nОценка тренда: "+score+"/6\\nРиск/потенциал: 1:"+fmt(rr)+"\\nРекомендация: "+rec+"\\n\\nПлан: вход около "+fmt(entry)+" ₽; стоп "+fmt(stop)+" ₽; цель "+fmt(target)+" ₽."+
-                    "\\nУровни рассчитаны по ATR выбранного интервала. Долгосрочный режим использует дневные свечи как приближение, недельная агрегация ещё не реализована. Это сценарная оценка, не гарантия результата.";
+                String report="Период: "+c.period+"\nСвечей: "+n+"; данные: "+a.get(0).date+" — "+a.get(n-1).date+
+                    "\nТекущая цена: "+fmt(p)+" ₽\nSMA20: "+fmt(s20)+" ₽; SMA50: "+fmt(s50)+" ₽; RSI14: "+fmt(r)+
+                    "\nОценка тренда: "+score+"/6\nРиск/потенциал: 1:"+fmt(rr)+"\nРекомендация: "+rec+"\n\nПлан: вход около "+fmt(entry)+" ₽; стоп "+fmt(stop)+" ₽; цель "+fmt(target)+" ₽."+
+                    "\nУровни рассчитаны по ATR выбранного интервала. Долгосрочный режим использует дневные свечи как приближение, недельная агрегация ещё не реализована. Это сценарная оценка, не гарантия результата.";
                 runOnUiThread(()->{renderPlans();status.setText("Оценка кандидата "+c.ticker+" завершена.");new AlertDialog.Builder(this).setTitle("Рекомендация: "+c.ticker).setMessage(report).setPositiveButton("Понятно",null).show();});
             }catch(Exception e){runOnUiThread(()->{status.setText("Не удалось оценить "+c.ticker);new AlertDialog.Builder(this).setTitle("Анализ недоступен").setMessage(e.getMessage()).setPositiveButton("OK",null).show();});}
         });
@@ -858,18 +857,18 @@ public class MainActivity extends Activity {
         double stop=Math.max(0,entry-1.5*atr),target=entry+3.0*atr;
         double riskPct=entry>0?(entry-stop)/entry*100:0, rewardPct=entry>0?(target-entry)/entry*100:0;
         StringBuilder b=new StringBuilder();
-        b.append("ВЫВОД: ").append(verdict).append("\\nКачество условий: ").append(fmt(quality)).append("/100 (не вероятность прибыли).\\n");
-        b.append("Веса: дневной 50%, часовой 30%, 10 минут 20%. Совпадение направлений: ").append(aligned?"да":"не подтверждено / часть данных отсутствует").append(".\\n");
-        b.append("ДНЕВНЫЕ ПОКАЗАТЕЛИ\\nЦена: ").append(fmt(p)).append(" ₽; SMA20: ").append(fmt(s20)).append("; SMA50: ").append(fmt(s50)).append("; SMA200: ").append(fmt(s200)).append("\\n");
-        b.append("RSI14: ").append(fmt(r)).append("; MACD: ").append(fmt(macd)).append("; ATR14: ").append(fmt(atr)).append(" ₽\\n");
-        b.append("Поддержка: ").append(fmt(support)).append(" ₽; сопротивление: ").append(fmt(resistance)).append(" ₽\\n");
-        b.append("Оценка дневного тренда: ").append(fmt(dNorm)).append("/100; часового: ").append(hp==-99?"нет данных":fmt(hNorm)+"/100").append("; 10-минутного: ").append(mp==-99?"нет данных":fmt(mNorm)+"/100").append(".\\n");
-        if(avgVol>0)b.append("Объём последней сессии / средний: ").append(fmt(lastVol)).append(" / ").append(fmt(avgVol)).append("\\n");
-        b.append("\\nПОДТВЕРЖДЕНИЯ\\n");for(String x:pros)b.append("＋ ").append(x).append("\\n");for(String x:cons)b.append("− ").append(x).append("\\n");
-        b.append("\\nПЛАН (ориентир, не приказ)\\nЗона входа: ").append(fmt(entry)).append(" ₽; стоп: ").append(fmt(stop)).append(" ₽; цель: ").append(fmt(target)).append(" ₽\\n");
-        b.append("Риск: ").append(fmt(riskPct)).append("%; потенциал: ").append(fmt(rewardPct)).append("%; R/R 1:2.\\n");
+        b.append("ВЫВОД: ").append(verdict).append("\nКачество условий: ").append(fmt(quality)).append("/100 (не вероятность прибыли).\n");
+        b.append("Веса: дневной 50%, часовой 30%, 10 минут 20%. Совпадение направлений: ").append(aligned?"да":"не подтверждено / часть данных отсутствует").append(".\n");
+        b.append("ДНЕВНЫЕ ПОКАЗАТЕЛИ\nЦена: ").append(fmt(p)).append(" ₽; SMA20: ").append(fmt(s20)).append("; SMA50: ").append(fmt(s50)).append("; SMA200: ").append(fmt(s200)).append("\n");
+        b.append("RSI14: ").append(fmt(r)).append("; MACD: ").append(fmt(macd)).append("; ATR14: ").append(fmt(atr)).append(" ₽\n");
+        b.append("Поддержка: ").append(fmt(support)).append(" ₽; сопротивление: ").append(fmt(resistance)).append(" ₽\n");
+        b.append("Оценка дневного тренда: ").append(fmt(dNorm)).append("/100; часового: ").append(hp==-99?"нет данных":fmt(hNorm)+"/100").append("; 10-минутного: ").append(mp==-99?"нет данных":fmt(mNorm)+"/100").append(".\n");
+        if(avgVol>0)b.append("Объём последней сессии / средний: ").append(fmt(lastVol)).append(" / ").append(fmt(avgVol)).append("\n");
+        b.append("\nПОДТВЕРЖДЕНИЯ\n");for(String x:pros)b.append("＋ ").append(x).append("\n");for(String x:cons)b.append("− ").append(x).append("\n");
+        b.append("\nПЛАН (ориентир, не приказ)\nЗона входа: ").append(fmt(entry)).append(" ₽; стоп: ").append(fmt(stop)).append(" ₽; цель: ").append(fmt(target)).append(" ₽\n");
+        b.append("Риск: ").append(fmt(riskPct)).append("%; потенциал: ").append(fmt(rewardPct)).append("%; R/R 1:2.\n");
         b.append("Сценарий отменяется, если дневная цена закрытия ниже поддержки или MACD/тренд ухудшаются. Перед сделкой проверить ликвидность, спред, новости и размер позиции.");
-        b.append("\\n\\nДанные MOEX ISS: ").append(a.get(0).date).append(" — ").append(a.get(n-1).date).append(". Часовой свечей: ").append(hourly==null?0:hourly.size()).append("; 10-минутных: ").append(tenMinute==null?0:tenMinute.size()).append(". Издержки и налоги не включены.");
+        b.append("\n\nДанные MOEX ISS: ").append(a.get(0).date).append(" — ").append(a.get(n-1).date).append(". Часовой свечей: ").append(hourly==null?0:hourly.size()).append("; 10-минутных: ").append(tenMinute==null?0:tenMinute.size()).append(". Издержки и налоги не включены.");
         return b.toString();
     }
     private String fmt(double v){return Double.isNaN(v)?"н/д":String.format(Locale.US,"%.2f",v);}
@@ -992,8 +991,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 41', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.21"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 42', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.22"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1564,7 +1563,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             c = db.rawQuery(
                 "SELECT COUNT(*), " +
                 "SUM(CASE WHEN COALESCE(x.candle_count,0)=0 THEN 1 ELSE 0 END), " +
-                "SUM(CASE WHEN x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','-7 day') THEN 1 ELSE 0 END), " +
+                "SUM(CASE WHEN x.candle_count>0 AND substr(x.last_begin,1,10)<date('now','+3 hours','-7 day') THEN 1 ELSE 0 END), " +
                 "SUM(CASE WHEN COALESCE(CAST(r.meta_value AS INTEGER),0)>0 THEN 1 ELSE 0 END), " +
                 "COALESCE(SUM(COALESCE(CAST(q.meta_value AS INTEGER),0)),0), " +
                 "COALESCE(SUM(COALESCE(CAST(r.meta_value AS INTEGER),0)),0), " +
@@ -1669,7 +1668,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                             ")",
                             new String[]{String.valueOf(interval)});
                         long behind = freshness.moveToFirst() ? freshness.getLong(0) : 0;
-                        report.append("\\nИнструментов без свечи на последнюю завершённую торговую дату MOEX: ").append(behind)
+                        report.append("\nИнструментов без свечи на последнюю завершённую торговую дату MOEX: ").append(behind)
                             .append(" (возможное отставание, не доказательство пропуска сделки).");
                     } finally { if (freshness!=null) freshness.close(); }
                     android.database.Cursor freshnessSamples = null;
@@ -1687,7 +1686,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                             behindExamples.append(freshnessSamples.getString(0)).append(" (последняя свеча ")
                                 .append(freshnessSamples.getString(1)).append(")");
                         }
-                        if (behindExamples.length()>0) report.append("\\nПримеры отстающих: ").append(behindExamples);
+                        if (behindExamples.length()>0) report.append("\nПримеры отстающих: ").append(behindExamples);
                     } finally { if (freshnessSamples!=null) freshnessSamples.close(); }
                     String calendarDate = calendarUpdated>0
                         ? new java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault()).format(new java.util.Date(calendarUpdated))
