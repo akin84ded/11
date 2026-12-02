@@ -232,7 +232,20 @@ public class MainActivity extends Activity {
                     byte[] buffer = new byte[8192]; int count;
                     while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
                 }
-                JSONObject response = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+                String payload = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                String trimmed = payload.trim();
+                if (trimmed.startsWith("<")) {
+                    String preview = trimmed.replaceAll("\\s+", " ");
+                    if (preview.length() > 180) preview = preview.substring(0, 180);
+                    throw new IOException("MOEX calendar returned HTML instead of JSON (HTTP " + code +
+                        ", Content-Type " + connection.getContentType() + "): " + preview);
+                }
+                JSONObject response;
+                try { response = new JSONObject(payload); }
+                catch (org.json.JSONException parseError) {
+                    throw new IOException("MOEX calendar returned invalid JSON (HTTP " + code +
+                        ", Content-Type " + connection.getContentType() + ")", parseError);
+                }
                 JSONObject block = response.optJSONObject("off_days");
                 JSONArray columns = block == null ? null : block.optJSONArray("columns");
                 JSONArray rows = block == null ? null : block.optJSONArray("data");
@@ -991,8 +1004,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 42', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.22"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 43', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.23"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1177,15 +1190,33 @@ public class CandleBackfillWorker extends Worker {
             while (processed < BATCH_SIZE && offset < tickers.size()) {
                 if (isStopped()) return Result.retry();
                 String ticker = tickers.get(offset);
-                try {
-                    downloadTicker(context, ticker);
+                Exception tickerError = null;
+                for (int attempt = 1; attempt <= 3; attempt++) {
+                    try {
+                        downloadTicker(context, ticker);
+                        tickerError = null;
+                        break;
+                    } catch (Exception e) {
+                        tickerError = e;
+                        if (attempt < 3) {
+                            try { Thread.sleep(attempt * 3000L); }
+                            catch (InterruptedException interrupted) {
+                                Thread.currentThread().interrupt();
+                                return Result.retry();
+                            }
+                        }
+                    }
+                }
+                if (tickerError == null) {
                     progress.edit().putLong("candle_backfill_last_success", System.currentTimeMillis()).apply();
-                } catch (Exception tickerError) {
+                    progress.edit().remove("candle_backfill_last_error")
+                        .remove("candle_backfill_last_error_ticker").apply();
+                } else {
                     String detail = tickerError.getMessage() == null ? tickerError.getClass().getSimpleName() : tickerError.getMessage();
                     if (detail.length() > 180) detail = detail.substring(0, 180);
                     progress.edit().putString("candle_backfill_last_error", detail)
                         .putString("candle_backfill_last_error_ticker", ticker).apply();
-                    android.util.Log.w("AnalitikaBackfill", "Skipping failed ticker for this pass: " + ticker, tickerError);
+                    android.util.Log.w("AnalitikaBackfill", "Ticker failed after 3 attempts; it remains eligible on the next pass: " + ticker, tickerError);
                 }
                 offset++;
                 processed++;
@@ -1264,8 +1295,8 @@ public class CandleBackfillWorker extends Worker {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(url).openConnection();
-            connection.setConnectTimeout(12000);
-            connection.setReadTimeout(25000);
+            connection.setConnectTimeout(20000);
+            connection.setReadTimeout(45000);
             connection.setRequestProperty("User-Agent", "Analitika-Android/3.14");
             connection.setRequestProperty("Accept", "application/json");
             int code = connection.getResponseCode();
