@@ -2,13 +2,15 @@ name: Android emulator smoke
 on:
   push:
     branches: [fix/backfill-calendar-3.14.23]
+    paths:
+      - '.github/scripts/patch_prosperity.py'
   workflow_dispatch:
 permissions:
   actions: read
   contents: read
 jobs:
   smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Wait for matching APK build
@@ -42,7 +44,9 @@ jobs:
           target: google_apis
           disable-animations: true
           script: |
+            set -e
             mkdir -p reports
+            trap 'adb logcat -d > reports/logcat.txt || true' EXIT
             APK=$(find apk -name '*.apk' -print -quit)
             test -n "$APK"
             adb install "$APK"
