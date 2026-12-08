@@ -837,34 +837,58 @@ public class MainActivity extends Activity {
             } catch(Exception e){runOnUiThread(()->{status.setText("Не удалось получить историю "+stock.ticker);new AlertDialog.Builder(this).setTitle("Анализ недоступен").setMessage(e.getMessage()+"\nПроверьте доступ к MOEX и повторите попытку.").setPositiveButton("OK",null).show();});}
         });
     }
+    private static class RankedIdea {
+        Stock stock; Forecast forecast; double rank;
+        RankedIdea(Stock s,Forecast f){stock=s;forecast=f;rank=(f.base/f.reference-1-0.003)/Math.max(0.01,1-f.low/f.reference);}
+    }
+    private void logForecast(String ticker,ArrayList<Candle> daily,Forecast f){
+        if(!f.usable||daily.isEmpty())return;
+        ProsperityDatabase db=new ProsperityDatabase(this);
+        try{
+            android.content.ContentValues v=new android.content.ContentValues();
+            v.put("ticker",ticker);v.put("model","3.15.1");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
+            v.put("reference",f.reference);v.put("low",f.low);v.put("base",f.base);v.put("high",f.high);v.put("decision",f.positive?"WATCH_ENTRY":f.negative?"REVIEW_RISK":"WAIT");v.put("tests",f.tests);v.put("error",f.error);
+            db.getWritableDatabase().insertWithOnConflict("forecast_log",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
+        }finally{db.close();}
+    }
     private void scanProspects(Button button) {
         button.setEnabled(false);scanResults.removeAllViews();
-        TextView progress=text("Проверяю весь доступный каталог по локальной истории…",14,false);scanResults.addView(progress);
+        TextView progress=text("Проверяю локальную историю рынка…",14,false);scanResults.addView(progress);
         ArrayList<Stock> pool=new ArrayList<>(stocks);
-        pool.removeIf(st->!"LAST".equals(st.source)||Double.isNaN(st.changePct));
         pool.sort((a,b)->a.ticker.compareTo(b.ticker));
         io.execute(()->{
-            int checked=0,errors=0,found=0;
+            int checked=0,errors=0,blocked=0;
+            ArrayList<RankedIdea> ideas=new ArrayList<>();
+            HashSet<String> seen=new HashSet<>();
             for(Stock st:pool){
                 if(isFinishing()||isDestroyed())break;
+                if(!seen.add(st.ticker))continue;
                 checked++;
                 try{
-                    Forecast f=forecast(localDaily(st.ticker),5);
-                    if(f.usable&&f.positive){
-                        found++;
-                        runOnUiThread(()->{
-                            Button add=new Button(this);add.setAllCaps(false);add.setText(st.ticker+" • прогноз "+fmt(f.base)+" ₽ • добавить");
-                            scanResults.addView(add);add.setOnClickListener(v->{
-                                for(Candidate c:candidates)if(c.ticker.equals(st.ticker)){add.setEnabled(false);return;}
-                                Candidate c=new Candidate(st.ticker,0,0,0,"Краткосрочный");c.recommendation="Рассмотреть вход после подтверждения";candidates.add(c);savePlans();renderPlans();add.setEnabled(false);
-                            });
-                        });
-                    }
+                    ArrayList<Candle> daily=localDaily(st.ticker);
+                    Forecast f=forecast(daily,5);
+                    logForecast(st.ticker,daily,f);
+                    if(!f.usable)blocked++;
+                    else if(f.positive)ideas.add(new RankedIdea(st,f));
                 }catch(Exception e){errors++;}
-                final String message="Проверено "+checked+" / "+pool.size()+"; идей "+found+"; ошибок "+errors;
+                final String message="Проверено "+checked+"; идей "+ideas.size()+"; заблокировано "+blocked+"; ошибок "+errors;
                 runOnUiThread(()->progress.setText(message));
             }
-            runOnUiThread(()->button.setEnabled(true));
+            ideas.sort((x,y)->Double.compare(y.rank,x.rank));
+            runOnUiThread(()->{
+                for(RankedIdea idea:ideas){
+                    Stock st=idea.stock;Forecast f=idea.forecast;
+                    Button add=new Button(this);add.setAllCaps(false);
+                    add.setText(st.ticker+" • "+fmt((f.base/f.reference-1)*100)+"% прогноз • "+fmt(f.low)+"–"+fmt(f.high)+" ₽");
+                    scanResults.addView(add);
+                    add.setOnClickListener(v->{
+                        for(Candidate c:candidates)if(c.ticker.equals(st.ticker)){add.setEnabled(false);return;}
+                        Candidate c=new Candidate(st.ticker,0,0,0,"Краткосрочный");c.recommendation="Рассмотреть вход после подтверждения";candidates.add(c);savePlans();renderPlans();add.setEnabled(false);
+                    });
+                }
+                if(ideas.isEmpty())scanResults.addView(text("Подтверждённых идей нет. Проверьте полноту истории.",14,false));
+                button.setEnabled(true);
+            });
         });
     }
 
@@ -927,7 +951,7 @@ public class MainActivity extends Activity {
     }
 
     private static class Forecast {
-        double base, low, high, support, resistance, error, benchmark, turnover;
+        double base, low, high, support, resistance, error, benchmark, turnover, coverage, direction, reference;
         int samples, tests, horizon;
         boolean usable, positive, negative;
         String reason;
@@ -982,11 +1006,11 @@ public class MainActivity extends Activity {
         f.samples=(int)q[3];f.base=p*Math.exp(q[0]);f.low=p*Math.exp(q[1]);f.high=p*Math.exp(q[2]);
         f.support=Double.POSITIVE_INFINITY;f.resistance=0;
         for(int i=n-21;i<n-1;i++){f.support=Math.min(f.support,a.get(i).low);f.resistance=Math.max(f.resistance,a.get(i).high);f.turnover+=a.get(i).close*a.get(i).volume/20;}
-        double err=0,bench=0;
-        for(int i=251;i+h<at;i+=h){double[] old=ensemble(a,i,h);if(old==null)continue;double actual=Math.log(a.get(i+h).close/a.get(i).close);err+=Math.abs(actual-old[0]);bench+=Math.abs(actual);f.tests++;}
-        f.error=f.tests==0?Double.NaN:err/f.tests;f.benchmark=f.tests==0?Double.NaN:bench/f.tests;
+        double err=0,bench=0;int covered=0,correct=0;f.reference=p;
+        for(int i=251;i+h<at;i+=h){double[] old=ensemble(a,i,h);if(old==null)continue;double actual=Math.log(a.get(i+h).close/a.get(i).close);err+=Math.abs(actual-old[0]);bench+=Math.abs(actual);if(actual>=old[1]&&actual<=old[2])covered++;if(Math.signum(actual)==Math.signum(old[0]))correct++;f.tests++;}
+        f.coverage=f.tests==0?Double.NaN:(double)covered/f.tests;f.direction=f.tests==0?Double.NaN:(double)correct/f.tests;f.error=f.tests==0?Double.NaN:err/f.tests;f.benchmark=f.tests==0?Double.NaN:bench/f.tests;
         f.reason="Модель не доказала преимущество над прогнозом неизменной цены";
-        if(f.tests<12||!(f.error<f.benchmark))return f;
+        if(f.tests<20||!(f.error<f.benchmark)||f.direction<0.5)return f;
         try {
             java.time.LocalDate last=java.time.LocalDate.parse(a.get(at).date.substring(0,10));
             long age=java.time.temporal.ChronoUnit.DAYS.between(last,java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")));
@@ -1005,6 +1029,7 @@ public class MainActivity extends Activity {
         if(f.samples==0)return b.append("Действие: ждать данных.\n").toString();
         b.append("Негативный / базовый / позитивный ориентир: ").append(fmt(f.low)).append(" / ").append(fmt(f.base)).append(" / ").append(fmt(f.high)).append(" ₽\n");
         b.append("Аналогов: ").append(f.samples).append("; исторических проверок: ").append(f.tests).append("; ошибка модели / неизменной цены: ").append(fmt(f.error*100)).append(" / ").append(fmt(f.benchmark*100)).append("% (лог-доходность).\n");
+        b.append("Историческое попадание в диапазон: ").append(fmt(f.coverage*100)).append("%; совпадение направления: ").append(fmt(f.direction*100)).append("%\n");
         b.append("Это эмпирические квантили, не гарантии и не калиброванные вероятности.\n");
         if(!f.usable)return b.append("Действие: ждать; торговый сигнал заблокирован.\n").toString();
         b.append(f.positive?"Вне позиции: рассмотреть вход после подтверждения пробоя и объёма. В позиции: удерживать при сохранении сценария.":f.negative?"Вне позиции: не входить. В позиции: пересмотреть риск и рассмотреть сокращение.":"Вне позиции: ждать. В позиции: наблюдать и пересматривать прогноз.").append("\n");
@@ -1173,8 +1198,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 47', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.0"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 48', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.1"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1506,7 +1531,7 @@ import java.util.Set;
 
 public final class ProsperityDatabase extends SQLiteOpenHelper {
     private static final String DB_NAME = "analitika.db";
-    private static final int DB_VERSION = 4;
+    private static final int DB_VERSION = 5;
 
     public ProsperityDatabase(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
@@ -1523,6 +1548,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
     }
 
     private void createSchema(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS forecast_log (ticker TEXT NOT NULL, model TEXT NOT NULL, asof TEXT NOT NULL, horizon INTEGER NOT NULL, created_at INTEGER NOT NULL, reference REAL NOT NULL, low REAL NOT NULL, base REAL NOT NULL, high REAL NOT NULL, decision TEXT NOT NULL, tests INTEGER NOT NULL, error REAL NOT NULL, PRIMARY KEY(ticker,model,asof,horizon))");
         db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preferences (" +
             "pref_key TEXT PRIMARY KEY NOT NULL, value_type TEXT NOT NULL, " +
             "value_text TEXT, value_integer INTEGER, value_real REAL, updated_at INTEGER NOT NULL)");
