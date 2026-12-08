@@ -112,20 +112,40 @@ public class MainActivity extends Activity {
         return v;
     }
     private void buildScreen() {
-        ScrollView scroll = new ScrollView(this);
-        root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16),dp(14),dp(16),dp(20)); root.setBackgroundColor(0xfff5f7fa);
-        scroll.addView(root); setContentView(scroll);
-        root.addView(text("Аналитика", 28, true));
-        LinearLayout backupBar = new LinearLayout(this); backupBar.setOrientation(LinearLayout.HORIZONTAL);
-        Button exportBackup = new Button(this); exportBackup.setText("Экспорт данных");
-        Button importBackup = new Button(this); importBackup.setText("Импорт данных");
-        backupBar.addView(exportBackup, new LinearLayout.LayoutParams(0, -2, 1));
-        backupBar.addView(importBackup, new LinearLayout.LayoutParams(0, -2, 1));
-        root.addView(backupBar);
-        root.addView(text("Резервная копия включает портфель, кандидатов, заметки и локальный кэш котировок. Храните файл в безопасном месте.", 12, false));
-        exportBackup.setOnClickListener(v -> chooseBackupExport());
-        importBackup.setOnClickListener(v -> chooseBackupImport());
+        LinearLayout shell = new LinearLayout(this);
+        shell.setOrientation(LinearLayout.VERTICAL);
+        shell.setBackgroundColor(0xfff5f7fa);
+        setContentView(shell);
+        shell.addView(text("Аналитика", 24, true));
+        android.widget.FrameLayout content = new android.widget.FrameLayout(this);
+        shell.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        ScrollView[] pages = new ScrollView[3];
+        LinearLayout[] panels = new LinearLayout[3];
+        Button[] tabs = new Button[3];
+        String[] names = {"Мой портфель", "Перспективные", "Рынок"};
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i=0; i<3; i++) {
+            pages[i] = new ScrollView(this);
+            pages[i].setFillViewport(true);
+            panels[i] = new LinearLayout(this);
+            panels[i].setOrientation(LinearLayout.VERTICAL);
+            panels[i].setPadding(dp(16),dp(10),dp(16),dp(20));
+            pages[i].addView(panels[i]);
+            content.addView(pages[i], new android.widget.FrameLayout.LayoutParams(-1,-1));
+            tabs[i] = new Button(this);
+            tabs[i].setText(names[i]);
+            tabs[i].setAllCaps(false);
+            tabs[i].setTextSize(12);
+            tabs[i].setMinWidth(0);
+            tabs[i].setMinimumWidth(0);
+            tabs[i].setPadding(dp(2),dp(8),dp(2),dp(8));
+            navigation.addView(tabs[i], new LinearLayout.LayoutParams(0,-2,1));
+            final int selected = i;
+            tabs[i].setOnClickListener(v -> selectTab(selected, pages, tabs));
+        }
+        shell.addView(navigation);
+        root = panels[2];
         root.addView(text("Акции • котировки MOEX • заметки без сервера", 14, false));
         LinearLayout bar = new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL);
         search = new AutoCompleteTextView(this); search.setSingleLine(true); search.setThreshold(1); search.setCompletionHint("Выберите инструмент по тикеру или названию"); search.setHint("Начните вводить тикер или название, например Сбербанк");
@@ -155,21 +175,43 @@ public class MainActivity extends Activity {
         root.addView(text("Аналитика рынка", 21, true));
         analytics = new LinearLayout(this); analytics.setOrientation(LinearLayout.VERTICAL);
         root.addView(analytics);
-        root.addView(text("Кандидаты — план входа", 20, true));
-        root.addView(text("Добавляйте интересующие тикеры вручную и задавайте цену входа, стоп и цель.",12,false));
-        Button addCandidate = new Button(this); addCandidate.setText("Добавить кандидата");
-        root.addView(addCandidate); watchList = new LinearLayout(this); watchList.setOrientation(LinearLayout.VERTICAL); root.addView(watchList);
-        addCandidate.setOnClickListener(v -> candidateDialog(null));
-        root.addView(text("Мои акции — портфель", 20, true));
-        root.addView(text("Здесь учитываются только ваши реальные позиции: количество и цена покупки.",12,false));
-        Button addHolding = new Button(this); addHolding.setText("Добавить акцию в портфель");
-        root.addView(addHolding); portfolioList = new LinearLayout(this); portfolioList.setOrientation(LinearLayout.VERTICAL); root.addView(portfolioList);
-        addHolding.setOnClickListener(v -> holdingDialog(null));
         root.addView(text("Котировки и заметки", 20, true));
         list = new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL); root.addView(list);
         find.setOnClickListener(v -> render(search.getText().toString()));
         search.setOnEditorActionListener((v,a,e) -> { render(search.getText().toString()); return true; });
         update.setOnClickListener(v -> refreshQuotes());
+        LinearLayout backupBar = new LinearLayout(this); backupBar.setOrientation(LinearLayout.HORIZONTAL);
+        Button exportBackup = new Button(this); exportBackup.setText("Экспорт данных");
+        Button importBackup = new Button(this); importBackup.setText("Импорт данных");
+        backupBar.addView(exportBackup, new LinearLayout.LayoutParams(0, -2, 1));
+        backupBar.addView(importBackup, new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(backupBar);
+        root.addView(text("Резервная копия включает портфель, кандидатов, заметки и локальный кэш котировок. Храните файл в безопасном месте.", 12, false));
+        exportBackup.setOnClickListener(v -> chooseBackupExport());
+        importBackup.setOnClickListener(v -> chooseBackupImport());
+        root = panels[1];
+        root.addView(text("Кандидаты — план входа", 20, true));
+        root.addView(text("Добавляйте интересующие тикеры вручную и задавайте цену входа, стоп и цель.",12,false));
+        Button addCandidate = new Button(this); addCandidate.setText("Добавить кандидата");
+        root.addView(addCandidate); watchList = new LinearLayout(this); watchList.setOrientation(LinearLayout.VERTICAL); root.addView(watchList);
+        addCandidate.setOnClickListener(v -> candidateDialog(null));
+        root = panels[0];
+        root.addView(text("Мои акции — портфель", 20, true));
+        root.addView(text("Здесь учитываются только ваши реальные позиции: количество и цена покупки.",12,false));
+        Button addHolding = new Button(this); addHolding.setText("Добавить акцию в портфель");
+        root.addView(addHolding); portfolioList = new LinearLayout(this); portfolioList.setOrientation(LinearLayout.VERTICAL); root.addView(portfolioList);
+        addHolding.setOnClickListener(v -> holdingDialog(null));
+        selectTab(Math.max(0, Math.min(2, prefs.getInt("ui_selected_tab", 0))), pages, tabs);
+    }
+
+    private void selectTab(int selected, ScrollView[] pages, Button[] tabs) {
+        for (int i=0; i<pages.length; i++) {
+            pages[i].setVisibility(i==selected ? View.VISIBLE : View.GONE);
+            tabs[i].setSelected(i==selected);
+            tabs[i].setTextColor(i==selected ? 0xff174ea6 : 0xff52606d);
+            tabs[i].setTypeface(null, i==selected ? Typeface.BOLD : Typeface.NORMAL);
+        }
+        prefs.edit().putInt("ui_selected_tab", selected).apply();
     }
 
     private void updateBackfillStatus() {
@@ -1004,8 +1046,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 43', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.23"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 44', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.24"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
