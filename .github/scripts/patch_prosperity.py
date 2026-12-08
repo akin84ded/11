@@ -238,7 +238,7 @@ public class MainActivity extends Activity {
         String attempted = lastAttempt > 0 ? statusDateFormat.format(new java.util.Date(lastAttempt)) : "запусков пока не было";
         int percent = total > 0 ? Math.min(100, Math.max(0, (int)(100L * offset / total))) : 0;
         String progressText = total > 0
-            ? "Завершено полных проходов: " + completedPasses + ". Текущий проход: " + offset + " из " + total + " (" + percent + "%)."
+            ? "Завершено обходов (включая ошибки): " + completedPasses + ". Текущий проход: " + offset + " из " + total + " (" + percent + "%)."
             : "Каталог пока не загружен или ещё не сохранён в базе.";
         String message = progressText + "\nПоследний запуск: " + attempted +
             "\nПоследний тикер: " + (lastTicker.isEmpty() ? "—" : lastTicker) +
@@ -487,7 +487,7 @@ public class MainActivity extends Activity {
     private int column(JSONArray a,String name) { for(int i=0;i<a.length();i++) if(name.equals(a.optString(i)))return i; return -1; }
     private String number(Object x) {
         if(x==null || x==JSONObject.NULL) return "—";
-        try { return String.format(Locale.US,"%.2f",Double.parseDouble(x.toString())); } catch(Exception e){return "—";}
+        try { double v=Double.parseDouble(x.toString());return Double.isFinite(v)?java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString():"—"; } catch(Exception e){return "—";}
     }
     private void renderAnalytics() {
         if(analytics==null) return;
@@ -1295,8 +1295,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 56', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.2"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 57', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.3"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1474,7 +1474,7 @@ public class CandleBackfillWorker extends Worker {
                 ProsperityDatabase catalog=new ProsperityDatabase(context);
                 try{tickers=catalog.getSecurityTickers();}finally{catalog.close();}
                 java.util.Set<String> failed=progress.getStringSet("candle_backfill_failed",java.util.Collections.emptySet());
-                tickers.sort((a,b)->Boolean.compare(failed.contains(b),failed.contains(a)));
+                // Preserve catalog order so permanently unavailable tickers cannot monopolize the start of each pass.
                 if (tickers.isEmpty()) return Result.retry();
                 JSONArray snapshot = new JSONArray();
                 for (String value : tickers) snapshot.put(value);
@@ -1489,10 +1489,10 @@ public class CandleBackfillWorker extends Worker {
             while (processed < BATCH_SIZE && offset < tickers.size() && android.os.SystemClock.elapsedRealtime()<deadline) {
                 if (isStopped()) return Result.retry();
                 String ticker = tickers.get(offset);
-                Exception tickerError = null;
-                for (int attempt = 1; attempt <= 2; attempt++) {
+                Exception tickerError = new IOException("Загрузка не начата: бюджет времени исчерпан");
+                for (int attempt = 1; attempt <= 2 && android.os.SystemClock.elapsedRealtime()<deadline; attempt++) {
                     try {
-                        downloadTicker(context, ticker);
+                        downloadTicker(context, ticker, deadline);
                         tickerError = null;
                         break;
                     } catch (Exception e) {
@@ -1511,9 +1511,9 @@ public class CandleBackfillWorker extends Worker {
                 progress.edit().putStringSet("candle_backfill_failed",failedNow).apply();
                 if (tickerError == null) {
                     progress.edit().putLong("candle_backfill_last_success", System.currentTimeMillis()).apply();
-                    progress.edit().remove("candle_backfill_last_error")
-                        .remove("candle_backfill_last_error_ticker").apply();
+                    progress.edit().putLong("candle_backfill_success_count",progress.getLong("candle_backfill_success_count",0)+1).apply();
                 } else {
+                    progress.edit().putLong("candle_backfill_failure_count",progress.getLong("candle_backfill_failure_count",0)+1).apply();
                     String detail = tickerError.getMessage() == null ? tickerError.getClass().getSimpleName() : tickerError.getMessage();
                     if (detail.length() > 180) detail = detail.substring(0, 180);
                     progress.edit().putString("candle_backfill_last_error", detail)
@@ -1550,13 +1550,13 @@ public class CandleBackfillWorker extends Worker {
         }
     }
 
-    private void downloadTicker(Context context, String ticker) throws Exception {
+    private void downloadTicker(Context context, String ticker,long deadline) throws Exception {
         Calendar calendar = Calendar.getInstance();
         calendar.add(Calendar.DAY_OF_YEAR, -3650);
         String from = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.getTime());
         ProsperityDatabase existing=new ProsperityDatabase(context);
         try(android.database.Cursor c=existing.getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(begin) FROM candles WHERE ticker=? AND interval=24",new String[]{ticker})){
-            if(c.moveToFirst()&&c.getInt(0)>=300&&!c.isNull(1)){
+            if(c.moveToFirst()&&c.getInt(0)>=300&&!c.isNull(1)&&context.getSharedPreferences("prosperity",Context.MODE_PRIVATE).getLong("full_history_"+ticker,0)>System.currentTimeMillis()-30L*86400000L){
                 java.time.LocalDate last=java.time.LocalDate.parse(c.getString(1).substring(0,10));
                 String overlap=last.minusDays(30).toString();if(overlap.compareTo(from)>0)from=overlap;
             }
@@ -1566,6 +1566,7 @@ public class CandleBackfillWorker extends Worker {
         int received = 0, rejected = 0;
         int start=0;
         for (int page = 0; page < MAX_PAGES; page++) {
+            if(isStopped()||android.os.SystemClock.elapsedRealtime()>=deadline)throw new IOException("Истёк бюджет загрузки");
             String path = "/iss/engines/stock/markets/shares/securities/" +
                 URLEncoder.encode(ticker, "UTF-8") +
                 "/candles.json?from=" + from + "&interval=24&start=" + start;
@@ -1584,6 +1585,7 @@ public class CandleBackfillWorker extends Worker {
                 JSONArray row = rows.optJSONArray(i);
                 if (row == null) { rejected++; continue; }
                 String begin = row.optString(bi, "").trim();
+                try{java.time.LocalDate day=java.time.LocalDate.parse(begin.substring(0,10));if(day.isBefore(java.time.LocalDate.parse(from))||day.isAfter(java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")))){rejected++;continue;}}catch(Exception invalid){rejected++;continue;}
                 double open = row.optDouble(oi, Double.NaN), high = row.optDouble(hi, Double.NaN),
                     low = row.optDouble(li, Double.NaN), close = row.optDouble(ci, Double.NaN),
                     volume = row.optDouble(vi, Double.NaN);
@@ -1601,7 +1603,7 @@ public class CandleBackfillWorker extends Worker {
         for (JSONArray row : candles.values()) valid.put(row);
         int duplicates = Math.max(0, received - rejected - valid.length());
         ProsperityDatabase db = new ProsperityDatabase(context);
-        try{if(valid.length()==0)throw new IOException("Нет валидных дневных свечей: "+ticker);db.upsertCandles(ticker, 24, valid, received, rejected, duplicates);}finally{db.close();}
+        try{if(valid.length()==0)throw new IOException("Нет валидных дневных свечей: "+ticker);db.upsertCandles(ticker, 24, valid, received, rejected, duplicates);if(rejected==0&&from.equals(new SimpleDateFormat("yyyy-MM-dd",Locale.US).format(calendar.getTime())))context.getSharedPreferences("prosperity",Context.MODE_PRIVATE).edit().putLong("full_history_"+ticker,System.currentTimeMillis()).apply();}finally{db.close();}
     }
 
     private JSONObject getJson(String url) throws Exception {
@@ -1829,7 +1831,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
                 values.put("low", low);
                 values.put("close", close);
                 values.put("volume", Math.max(0, volume));
-                db.insertWithOnConflict("candles", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                if(db.insertWithOnConflict("candles", null, values, SQLiteDatabase.CONFLICT_REPLACE)==-1)throw new android.database.SQLException("Не удалось записать свечу "+ticker+" "+begin);
             }
             meta.put("meta_key", "candles_last_update_" + ticker + "_" + interval);
             meta.put("meta_value", String.valueOf(rows.length()));
