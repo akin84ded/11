@@ -1,23 +1,35 @@
 name: Android emulator smoke
 on:
-  workflow_run:
-    workflows: ["MOS2 Android source check and APK build"]
-    types: [completed]
+  push:
     branches: [fix/backfill-calendar-3.14.23]
+  workflow_dispatch:
 permissions:
   actions: read
   contents: read
 jobs:
   smoke:
-    if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: apk
+      - name: Wait for matching APK build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[] | select(.name=="MOS2 Android source check and APK build") | [.id,.status,.conclusion] | @tsv' | head -1)
+            if [ -n "$run" ]; then
+              read -r id status conclusion <<< "$run"
+              if [ "$status" = completed ]; then
+                test "$conclusion" = success
+                gh run download "$id" --repo "$GITHUB_REPOSITORY" --dir apk
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "Matching build did not finish" >&2
+          exit 1
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -41,7 +53,7 @@ jobs:
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml reports/launch.xml
             adb exec-out screencap -p > reports/launch.png
-            adb shell monkey -p ru.mos2.prosperity --throttle 300 -s 3171 100 > reports/monkey.txt
+            adb shell monkey -p ru.mos2.prosperity --throttle 300 -s 3171 100 > reports/monkey.txt || { adb logcat -d > reports/logcat.txt; exit 1; }
             adb shell am force-stop ru.mos2.prosperity
             adb shell monkey -p ru.mos2.prosperity -c android.intent.category.LAUNCHER 1
             sleep 15
