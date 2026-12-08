@@ -253,7 +253,7 @@ public class MainActivity extends Activity {
         fmt.setTimeZone(java.util.TimeZone.getTimeZone("Europe/Moscow"));
         java.util.Calendar tillCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Europe/Moscow"));
         java.util.Calendar fromCal = (java.util.Calendar)tillCal.clone();
-        fromCal.add(java.util.Calendar.DAY_OF_YEAR, -420);
+        fromCal.add(java.util.Calendar.DAY_OF_YEAR, -3650);
         java.util.Calendar cursor = (java.util.Calendar)fromCal.clone();
         JSONArray combinedRows = new JSONArray();
         JSONArray combinedColumns = new JSONArray();
@@ -621,7 +621,7 @@ public class MainActivity extends Activity {
         int candidateRank=0;
         for(Candidate c:rankedCandidates){
             candidateRank++;
-            double p=current(c.ticker);String signal=Double.isNaN(p)?"Нет котировки":p<=c.entry?"Цена входа достигнута или ниже": "Ожидание входа";
+            double p=current(c.ticker);String signal=Double.isNaN(p)?"Нет котировки":c.entry<=0?"Ручной вход не задан":p<=c.entry?"Цена входа достигнута или ниже": "Ожидание входа";
             if(c.stop>0&&!Double.isNaN(p)&&p<=c.stop)signal="Стоп-уровень достигнут";
             if(c.target>0&&!Double.isNaN(p)&&p>=c.target)signal="Цель достигнута";
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(10),dp(6),dp(10),dp(6));card.setBackgroundColor(0xffffffff);watchList.addView(card);
@@ -640,7 +640,7 @@ public class MainActivity extends Activity {
             String currentText=Double.isNaN(p)?"—":number(p)+" ₽";
             String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.US,"%+.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
             if(!Double.isNaN(p))totalValue+=p*h.quantity;
-            if(h.stop>0)totalRiskCash+=Math.max(0,h.buy-h.stop)*h.quantity;
+            if(h.stop>0&&Double.isFinite(p))totalRiskCash+=Math.max(0,p-h.stop)*h.quantity;
             String signal="Держать под наблюдением";
             if(!Double.isNaN(p)&&h.stop>0&&p<=h.stop)signal="Уровень стоп-выхода достигнут";
             else if(!Double.isNaN(p)&&h.target>0&&p>=h.target)signal="Целевая цена выхода достигнута";
@@ -650,9 +650,9 @@ public class MainActivity extends Activity {
             card.addView(text("Стоимость покупки: "+number(cost)+" ₽ • Результат: "+pnl,13,false));
             
             card.addView(text("Стоп-цена: "+number(h.stop)+" ₽ • Цель: "+number(h.target)+" ₽",13,true));
-            double riskPct=h.buy>0?(h.buy-h.stop)/h.buy*100.0:0;
-            double riskMoney=h.stop>0?Math.max(0,h.buy-h.stop)*h.quantity:0;
-            card.addView(text(h.stop<=0?"Ручной стоп не задан.":"Риск до стопа: "+number(riskMoney)+" ₽ ("+fmt(riskPct)+"% от цены покупки). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
+            double riskPct=Double.isFinite(p)&&p>0?Math.max(0,p-h.stop)/p*100.0:Double.NaN;
+            double riskMoney=h.stop>0&&Double.isFinite(p)?Math.max(0,p-h.stop)*h.quantity:Double.NaN;
+            card.addView(text(h.stop<=0?"Ручной стоп не задан.":!Double.isFinite(p)?"Риск неизвестен: нет котировки.":"Риск до стопа: "+number(riskMoney)+" ₽ ("+fmt(riskPct)+"% от текущей цены). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
             card.addView(text("Контроль ручных уровней: "+signal,14,true));
             for(Stock st:stocks)if(st.ticker.equals(h.ticker)){card.addView(text("Источник цены: "+st.source+"; время получения каталога: "+new java.util.Date(prefs.getLong("updated",0)),12,false));break;}
             Button forecastButton=new Button(this);forecastButton.setText("Прогноз и рекомендации");card.addView(forecastButton);forecastButton.setOnClickListener(v->analyzeCandidate(new Candidate(h.ticker,h.buy,h.stop,h.target,"Краткосрочный")));
@@ -853,7 +853,7 @@ public class MainActivity extends Activity {
         try{
             android.database.sqlite.SQLiteDatabase db=helper.getWritableDatabase();
             String today=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).toString();
-            db.execSQL("INSERT OR IGNORE INTO forecast_results(ticker,model,asof,horizon,actual_date,actual,evaluated_at) SELECT f.ticker,f.model,f.asof,f.horizon,c.begin,c.close,? FROM forecast_log f JOIN candles c ON c.ticker=f.ticker AND c.interval=24 AND c.begin>f.asof AND substr(c.begin,1,10)<? AND c.close>0 WHERE f.reference>0 AND (SELECT COUNT(*) FROM candles x WHERE x.ticker=f.ticker AND x.interval=24 AND x.begin>f.asof AND x.begin<=c.begin)=f.horizon AND NOT EXISTS(SELECT 1 FROM forecast_results r WHERE r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon)",new Object[]{System.currentTimeMillis(),today});
+            db.execSQL("INSERT OR IGNORE INTO forecast_results(ticker,model,asof,horizon,actual_date,actual,evaluated_at) SELECT f.ticker,f.model,f.asof,f.horizon,c.begin,c.close,? FROM forecast_log f JOIN candles c ON c.ticker=f.ticker AND c.interval=24 AND c.begin>f.asof AND substr(c.begin,1,10)<? AND c.close>0 WHERE f.reference>0 AND substr(c.begin,1,10)>date(f.created_at/1000,\'unixepoch\',\'+3 hours\') AND (SELECT COUNT(*) FROM candles x WHERE x.ticker=f.ticker AND x.interval=24 AND x.begin>f.asof AND x.begin<=c.begin)=f.horizon AND NOT EXISTS(SELECT 1 FROM forecast_results r WHERE r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon)",new Object[]{System.currentTimeMillis(),today});
             StringBuilder report=new StringBuilder("Фактические результаты (по сохранённым дневным свечам)\n");
             try(android.database.Cursor c=db.rawQuery("SELECT f.model,f.horizon,COUNT(*),AVG(ABS(r.actual-f.base)/f.reference),AVG(ABS(r.actual-f.reference)/f.reference),AVG(CASE WHEN r.actual BETWEEN f.low AND f.high THEN 1.0 ELSE 0.0 END),AVG(CASE WHEN (r.actual-f.reference)*(f.base-f.reference)>0 THEN 1.0 ELSE 0.0 END) FROM forecast_log f JOIN forecast_results r ON r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon GROUP BY f.model,f.horizon",null)){
                 while(c.moveToNext())report.append(c.getString(0)).append(" / ").append(c.getInt(1)).append(" сессий: ").append(c.getInt(2)).append(" результатов; ошибка ").append(fmt(c.getDouble(3)*100)).append("%; базовая ошибка ").append(fmt(c.getDouble(4)*100)).append("%; диапазон ").append(fmt(c.getDouble(5)*100)).append("%; направление ").append(fmt(c.getDouble(6)*100)).append("%\n");
@@ -868,7 +868,7 @@ public class MainActivity extends Activity {
         ProsperityDatabase db=new ProsperityDatabase(this);
         try{
             android.content.ContentValues v=new android.content.ContentValues();
-            v.put("ticker",ticker);v.put("model","3.15.6");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
+            v.put("ticker",ticker);v.put("model","3.16.0");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
             v.put("reference",f.reference);v.put("low",f.low);v.put("base",f.base);v.put("high",f.high);v.put("decision",f.positive?"WATCH_ENTRY":f.negative?"REVIEW_RISK":"WAIT");v.put("tests",f.tests);v.put("error",f.error);
             db.getWritableDatabase().insertWithOnConflict("forecast_log",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
         }finally{db.close();}
@@ -910,6 +910,8 @@ public class MainActivity extends Activity {
         scanIo.execute(()->{
             int checked=0,errors=0,blocked=0;
             ArrayList<RankedIdea> ideas=new ArrayList<>();
+            TreeMap<String,Integer> reasons=new TreeMap<>();
+            ArrayList<String> observations=new ArrayList<>();
             MarketContext market;try{market=marketContext(pool);}catch(Exception e){market=new MarketContext();}
             final String marketSummary="Режим выборки: "+market.regime+"; свежая история: "+market.count+"; медиана 20 сессий: "+("Недостаточно данных".equals(market.regime)?"—":fmt(market.median20*100)+"%");
             HashSet<String> seen=new HashSet<>();
@@ -921,7 +923,7 @@ public class MainActivity extends Activity {
                     ArrayList<Candle> daily=completedDaily(localDaily(st.ticker));
                     Forecast f=forecast(daily,5);
                     logForecast(st.ticker,daily,f);
-                    if(!f.usable)blocked++;
+                    if(!f.usable){blocked++;reasons.put(f.reason,reasons.getOrDefault(f.reason,0)+1);if(observations.size()<100)observations.add(st.ticker+" — "+f.reason);}
                     else if(f.positive&&!"Недостаточно данных".equals(market.regime)&&!"Снижение".equals(market.regime)&&trailingReturn(daily,20)>market.median20){RankedIdea idea=new RankedIdea(st,f);ideas.add(idea); }
                 }catch(Exception e){errors++;}
                 final String message="Проверено "+checked+"; идей "+ideas.size()+"; заблокировано "+blocked+"; ошибок "+errors;
@@ -940,7 +942,11 @@ public class MainActivity extends Activity {
                         Candidate c=new Candidate(st.ticker,0,0,0,"Краткосрочный");c.recommendation="Рассмотреть вход после подтверждения";candidates.add(c);savePlans();renderPlans();add.setEnabled(false);
                     });
                 }
-                if(ideas.isEmpty())scanResults.addView(text("Подтверждённых идей нет. Проверьте полноту истории.",14,false));
+                if(ideas.isEmpty())scanResults.addView(text("Подтверждённых идей нет.",14,false));
+                scanResults.addView(text("Причины блокировки",16,true));
+                for(Map.Entry<String,Integer> e:reasons.entrySet())scanResults.addView(text(e.getKey()+": "+e.getValue(),13,false));
+                scanResults.addView(text("Наблюдение / недостаточно данных (до 100 инструментов)",14,true));
+                for(String observation:observations)scanResults.addView(text(observation,12,false));
                 button.setEnabled(true);
             });
         });
@@ -961,7 +967,8 @@ public class MainActivity extends Activity {
                 int score=timeframePoints(a);
                 if(c.period.startsWith("Долго")){score=0;if(p>s20)score+=2;if(s20>s50)score+=2;if(n>=200&&p>sma(a,n,200))score+=2;if(r>75)score-=2;if(r<50)score--;}
                 score=Math.max(-6,Math.min(6,score));
-                ArrayList<Candle> daily=interval==24?a:fetchCandles(selected,24,3650);
+                ArrayList<Candle> daily=interval==24?a:localDaily(selected.ticker);
+                if(interval!=24&&(daily.size()<300||!freshDaily(daily)))daily=fetchCandles(selected,24,3650);
                 int horizon=interval==10?5:interval==60?60:252;
                 daily=completedDaily(daily);
                 Forecast prediction=forecast(daily,horizon);
@@ -1071,7 +1078,7 @@ public class MainActivity extends Activity {
         try{
             String first=a.get(0).date.substring(0,10),last=a.get(a.size()-1).date.substring(0,10);
             try(android.database.Cursor coverage=helper.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate) FROM stock_calendar",null)){
-                if(!coverage.moveToFirst()||coverage.isNull(0)||coverage.isNull(1)||coverage.getString(1).compareTo(last)<0)return "Торговый календарь отсутствует или устарел; полнота истории не подтверждена";
+                if(!coverage.moveToFirst()||coverage.isNull(0)||coverage.isNull(1)||coverage.getString(0).compareTo(first)>0||coverage.getString(1).compareTo(last)<0)return "Торговый календарь отсутствует или устарел; полнота истории не подтверждена";
             }
             try(android.database.Cursor c=helper.getReadableDatabase().rawQuery("SELECT tradedate FROM stock_calendar WHERE is_traded=1 AND tradedate BETWEEN ? AND ? ORDER BY tradedate",new String[]{first,last})){
                 int missing=0;while(c.moveToNext())if(!dates.contains(c.getString(0)))missing++;
@@ -1285,8 +1292,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 53', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.6"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 54', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.0"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
