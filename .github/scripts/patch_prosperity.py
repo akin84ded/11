@@ -376,7 +376,7 @@ public class MainActivity extends Activity {
         JSONArray securityColumns = null, marketColumns = null;
         int pages = 0;
         for (int start = 0; start < 100000;) {
-            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,ISIN,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,LAST,CHANGE,VALTODAY,LCURRENTPRICE&limit=" + pageSize + "&start=" + start;
+            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,BOARDID,SHORTNAME,ISIN,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,BOARDID,LAST,CHANGE,VALTODAY,LCURRENTPRICE&limit=" + pageSize + "&start=" + start;
             HttpURLConnection connection = null;
             JSONObject page;
             try {
@@ -447,14 +447,15 @@ public class MainActivity extends Activity {
             int ti=column(sCols,"SECID"), ni=column(sCols,"SHORTNAME");
             int mi=column(mCols,"SECID"), pi=column(mCols,"LAST"), ci=column(mCols,"CHANGE");
             if(ti<0||ni<0||mi<0||pi<0||ci<0) throw new IOException("MOEX вернула неполный набор колонок SECID/SHORTNAME/LAST/CHANGE");
+            int sb=column(sCols,"BOARDID"),mb=column(mCols,"BOARDID");
             HashMap<String,JSONArray> prices=new HashMap<>();
-            for(int i=0;i<mData.length();i++){ JSONArray r=mData.optJSONArray(i); if(r!=null){String key=r.optString(mi);JSONArray old=prices.get(key);int vi=column(mCols,"VALTODAY");if(old==null||(r.optDouble(pi,0)>0&&(old.optDouble(pi,0)<=0||(vi>=0&&r.optDouble(vi,0)>old.optDouble(vi,0)))))prices.put(key,r);} }
+            for(int i=0;i<mData.length();i++){ JSONArray r=mData.optJSONArray(i); if(r!=null){String key=r.optString(mi)+(mb>=0?"|"+r.optString(mb):"");JSONArray old=prices.get(key);int vi=column(mCols,"VALTODAY");if(old==null||(r.optDouble(pi,0)>0&&(old.optDouble(pi,0)<=0||(vi>=0&&r.optDouble(vi,0)>old.optDouble(vi,0)))))prices.put(key,r);} }
             ArrayList<Stock> parsed=new ArrayList<>();
             for(int i=0;i<sData.length();i++){
                 JSONArray r=sData.optJSONArray(i); if(r==null)continue;
                 String ticker=r.optString(ti,""), name=r.optString(ni,ticker);
                 if(ticker.isEmpty())continue;
-                JSONArray q=prices.get(ticker); Object p=q==null?null:q.opt(pi), ch=q==null?null:q.opt(ci);
+                JSONArray q=prices.get(ticker+(sb>=0&&mb>=0?"|"+r.optString(sb):"")); Object p=q==null?null:q.opt(pi), ch=q==null?null:q.opt(ci);
                 double pct = Double.NaN;
                 try { if(p!=null && p!=JSONObject.NULL && ch!=null && ch!=JSONObject.NULL) { double last=Double.parseDouble(p.toString()), delta=Double.parseDouble(ch.toString()); double prev=last-delta; if(prev>0) pct=(delta/prev)*100.0; } } catch(Exception ignored) {}
                 String source="LAST";
@@ -867,7 +868,7 @@ public class MainActivity extends Activity {
         ProsperityDatabase db=new ProsperityDatabase(this);
         try{
             android.content.ContentValues v=new android.content.ContentValues();
-            v.put("ticker",ticker);v.put("model","3.15.5");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
+            v.put("ticker",ticker);v.put("model","3.15.6");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
             v.put("reference",f.reference);v.put("low",f.low);v.put("base",f.base);v.put("high",f.high);v.put("decision",f.positive?"WATCH_ENTRY":f.negative?"REVIEW_RISK":"WAIT");v.put("tests",f.tests);v.put("error",f.error);
             db.getWritableDatabase().insertWithOnConflict("forecast_log",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
         }finally{db.close();}
@@ -1069,6 +1070,9 @@ public class MainActivity extends Activity {
         ProsperityDatabase helper=new ProsperityDatabase(this);
         try{
             String first=a.get(0).date.substring(0,10),last=a.get(a.size()-1).date.substring(0,10);
+            try(android.database.Cursor coverage=helper.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate) FROM stock_calendar",null)){
+                if(!coverage.moveToFirst()||coverage.isNull(0)||coverage.isNull(1)||coverage.getString(1).compareTo(last)<0)return "Торговый календарь отсутствует или устарел; полнота истории не подтверждена";
+            }
             try(android.database.Cursor c=helper.getReadableDatabase().rawQuery("SELECT tradedate FROM stock_calendar WHERE is_traded=1 AND tradedate BETWEEN ? AND ? ORDER BY tradedate",new String[]{first,last})){
                 int missing=0;while(c.moveToNext())if(!dates.contains(c.getString(0)))missing++;
                 if(missing>0)return "Отсутствуют свечи в "+missing+" известных торговых сессиях; требуется проверка";
@@ -1098,7 +1102,7 @@ public class MainActivity extends Activity {
             if(age<0||age>7){f.reason="История устарела";return f;}
         }catch(Exception e){f.reason="Дата свечи не проверена";return f;}
         if(!Double.isFinite(f.turnover)||!Double.isFinite(f.base)||!Double.isFinite(f.low)||!Double.isFinite(f.high)||f.turnover<1000000){f.reason="Низкий оценочный оборот; требуется проверка ликвидности";return f;}
-        f.usable=true;f.reason="Предварительная историческая проверка пройдена";
+        f.usable=true;f.reason="Предварительная историческая проверка пройдена; календарь может покрывать только часть истории";
         f.positive=q[0]>f.error+0.003&&p>sma(a,n,50)&&f.high>p&&f.base-p>Math.max(0,p-f.low);
         f.negative=q[0]<-f.error&&p<sma(a,n,50);
         return f;
@@ -1281,8 +1285,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 52', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.5"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 53', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.6"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
