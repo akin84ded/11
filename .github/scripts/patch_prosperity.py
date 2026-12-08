@@ -162,7 +162,7 @@ public class MainActivity extends Activity {
         root.addView(update);
         status = text("Котировки загружаются…", 13, false); root.addView(status);
         root.addView(text("Загрузка исторических данных", 19, true));
-        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 8 инструментов за цикл, история до 10 лет. Работает при подключении к сети.", 12, false));
+        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 24 инструментов за цикл (ограничение по времени), история до 10 лет. Работает при подключении к сети.", 12, false));
         backfillStatus = text("Состояние загрузки будет показано после обновления.", 13, false);
         root.addView(backfillStatus);
         Button refreshBackfill = new Button(this); refreshBackfill.setText("Обновить состояние загрузки");
@@ -350,7 +350,7 @@ public class MainActivity extends Activity {
                 } catch (Exception calendarError) {
                     calendarWarning = "\nКалендарь MOEX не обновлён: " +
                         (calendarError.getMessage()==null?calendarError.getClass().getSimpleName():calendarError.getMessage()) +
-                        ". Используется сохранённый календарь, если он есть; иначе — прежняя проверка по 7 дням.";
+                        ". Используется сохранённый календарь, если он есть; без календаря торговые прогнозы блокируются. Резервная проверка по 7 дням.";
                 }
                 report = db.getCandleQualityReport(24) + calendarWarning;
             } catch (Exception e) { report = "Не удалось выполнить аудит: " + e.getMessage(); }
@@ -375,6 +375,7 @@ public class MainActivity extends Activity {
         JSONArray allMarketData = new JSONArray();
         JSONArray securityColumns = null, marketColumns = null;
         int pages = 0;
+        HashSet<String> pageSignatures=new HashSet<>();
         for (int start = 0; start < 100000;) {
             String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,BOARDID,SHORTNAME,ISIN,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,BOARDID,LAST,CHANGE,VALTODAY,LCURRENTPRICE&limit=" + pageSize + "&start=" + start;
             HttpURLConnection connection = null;
@@ -402,6 +403,8 @@ public class MainActivity extends Activity {
             JSONObject md = page.getJSONObject("marketdata");
             JSONArray secRows = sec.getJSONArray("data");
             JSONArray mdRows = md.getJSONArray("data");
+            if(secRows.length()==0)break;
+            if(!pageSignatures.add(secRows.toString()))break;
             if (securityColumns == null) securityColumns = sec.getJSONArray("columns");
             if (marketColumns == null) marketColumns = md.getJSONArray("columns");
             for (int i = 0; i < secRows.length(); i++) allSecurities.put(secRows.get(i));
@@ -434,7 +437,7 @@ public class MainActivity extends Activity {
 
                 runOnUiThread(() -> { try { parseQuotes(result); prefs.edit().putString(CACHE,result.toString()).putLong("updated",System.currentTimeMillis()).apply(); render(search.getText().toString()); status.setText("Котировки MOEX обновлены: "+stocks.size()+" инструментов. Кэш сохранён на устройстве."); } catch(Exception parseError) { status.setText("MOEX ответила, но котировки не удалось обработать. Старые данные не заменены. ("+parseError.getMessage()+")"); new AlertDialog.Builder(this).setTitle("Ошибка данных MOEX").setMessage(parseError.getMessage()).setPositiveButton("OK",null).show(); } });
             } catch(Exception ex) {
-                runOnUiThread(() -> status.setText("Не удалось подключиться к MOEX по HTTPS. Проверьте интернет, VPN, дату и время устройства. Сохранённые данные не удалены. ("+ex.getMessage()+")"));
+                runOnUiThread(() -> status.setText("Не удалось обновить каталог MOEX. Сохранённые данные не удалены. ("+ex.getMessage()+")"));
             } finally { if(c!=null)c.disconnect(); }
         });
     }
@@ -641,7 +644,7 @@ public class MainActivity extends Activity {
             String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.US,"%+.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
             if(!Double.isNaN(p))totalValue+=p*h.quantity;
             if(h.stop>0&&Double.isFinite(p))totalRiskCash+=Math.max(0,p-h.stop)*h.quantity;
-            String signal="Держать под наблюдением";
+            String signal=Double.isNaN(p)?"Нет котировки — контроль уровней недоступен":"Держать под наблюдением";
             if(!Double.isNaN(p)&&h.stop>0&&p<=h.stop)signal="Уровень стоп-выхода достигнут";
             else if(!Double.isNaN(p)&&h.target>0&&p>=h.target)signal="Целевая цена выхода достигнута";
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(10),dp(6),dp(10),dp(6));card.setBackgroundColor(0xffffffff);portfolioList.addView(card);
@@ -1090,7 +1093,7 @@ public class MainActivity extends Activity {
     private Forecast forecast(ArrayList<Candle> a,int h) {
         a=completedDaily(a);
         Forecast f=new Forecast();f.horizon=h;f.reason="Недостаточно независимых исторических наблюдений";
-        int n=a.size();if(n<300)return f;
+        int n=a.size();if(n<300){f.reason="Недостаточно дневных свечей: требуется 300";return f;}
         for(int i=1;i<n;i++){double ratio=a.get(i).close/a.get(i-1).close;if(!Double.isFinite(ratio)||ratio<=0||ratio>1.5||ratio<0.5){f.reason="Обнаружен крупный разрыв цены; требуется проверка корпоративных событий";return f;}}
         String integrity=historyIntegrity(a);if(integrity!=null){f.reason=integrity;return f;}
         int at=n-1;double p=a.get(at).close;
@@ -1292,8 +1295,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 54', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.0"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 55', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.1"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1352,6 +1355,7 @@ public class PriceMonitorWorker extends Worker {
         final int pageSize=1000;
         JSONArray allRows=new JSONArray(), columns=null;
         int pages=0;
+        java.util.HashSet<String> pageSignatures=new java.util.HashSet<>();
         for(int start=0;start<100000;) {
             String path="/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,LAST,CHANGE&limit="+pageSize+"&start="+start;
             HttpURLConnection c=null;
@@ -1367,6 +1371,7 @@ public class PriceMonitorWorker extends Worker {
             } finally {if(c!=null)c.disconnect();}
             JSONObject md=page.getJSONObject("marketdata");
             JSONArray rows=md.getJSONArray("data");
+            if(rows.length()==0||!pageSignatures.add(rows.toString()))break;
             if(columns==null) columns=md.getJSONArray("columns");
             for(int i=0;i<rows.length();i++) allRows.put(rows.get(i));
             pages++;
@@ -1441,7 +1446,7 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 
 public class CandleBackfillWorker extends Worker {
-    private static final int BATCH_SIZE = 8;
+    private static final int BATCH_SIZE = 24;
     private static final int PAGE_SIZE = 500;
     private static final int MAX_PAGES = 100;
 
@@ -1477,7 +1482,7 @@ public class CandleBackfillWorker extends Worker {
             int offset = progress.getInt("candle_backfill_offset", 0);
             if (offset < 0 || offset >= tickers.size()) offset = 0;
             int processed = 0;
-            long deadline=android.os.SystemClock.elapsedRealtime()+240000L;
+            long deadline=android.os.SystemClock.elapsedRealtime()+420000L;
             while (processed < BATCH_SIZE && offset < tickers.size() && android.os.SystemClock.elapsedRealtime()<deadline) {
                 if (isStopped()) return Result.retry();
                 String ticker = tickers.get(offset);
