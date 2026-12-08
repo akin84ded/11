@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
         root.addView(update);
         status = text("Котировки загружаются…", 13, false); root.addView(status);
         root.addView(text("Загрузка исторических данных", 19, true));
-        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 4 инструментов за цикл, история до 420 дней. Работает при подключении к сети.", 12, false));
+        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 8 инструментов за цикл, история до 10 лет. Работает при подключении к сети.", 12, false));
         backfillStatus = text("Состояние загрузки будет показано после обновления.", 13, false);
         root.addView(backfillStatus);
         Button refreshBackfill = new Button(this); refreshBackfill.setText("Обновить состояние загрузки");
@@ -644,8 +644,8 @@ public class MainActivity extends Activity {
             
             card.addView(text("Стоп-цена: "+number(h.stop)+" ₽ • Цель: "+number(h.target)+" ₽",13,true));
             double riskPct=h.buy>0?(h.buy-h.stop)/h.buy*100.0:0;
-            double riskMoney=Math.max(0,h.buy-h.stop)*h.quantity;
-            card.addView(text("Риск до стопа: "+number(riskMoney)+" ₽ ("+fmt(riskPct)+"% от цены покупки). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
+            double riskMoney=h.stop>0?Math.max(0,h.buy-h.stop)*h.quantity:0;
+            card.addView(text(h.stop<=0?"Ручной стоп не задан.":"Риск до стопа: "+number(riskMoney)+" ₽ ("+fmt(riskPct)+"% от цены покупки). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
             card.addView(text("Контроль ручных уровней: "+signal,14,true));
             for(Stock st:stocks)if(st.ticker.equals(h.ticker)){card.addView(text("Источник цены: "+st.source+"; время получения каталога: "+new java.util.Date(prefs.getLong("updated",0)),12,false));break;}
             Button forecastButton=new Button(this);forecastButton.setText("Прогноз и рекомендации");card.addView(forecastButton);forecastButton.setOnClickListener(v->analyzeCandidate(new Candidate(h.ticker,h.buy,h.stop,h.target,"Краткосрочный")));
@@ -839,17 +839,17 @@ public class MainActivity extends Activity {
     }
     private void scanProspects(Button button) {
         button.setEnabled(false);scanResults.removeAllViews();
-        TextView progress=text("Проверяю ликвидные инструменты…",14,false);scanResults.addView(progress);
+        TextView progress=text("Проверяю весь доступный каталог по локальной истории…",14,false);scanResults.addView(progress);
         ArrayList<Stock> pool=new ArrayList<>(stocks);
         pool.removeIf(st->!"LAST".equals(st.source)||Double.isNaN(st.changePct));
-        pool.sort((a,b)->Double.compare(Math.abs(a.changePct),Math.abs(b.changePct)));
+        pool.sort((a,b)->a.ticker.compareTo(b.ticker));
         io.execute(()->{
             int checked=0,errors=0,found=0;
             for(Stock st:pool){
-                if(checked>=30||isFinishing())break;
+                if(isFinishing()||isDestroyed())break;
                 checked++;
                 try{
-                    Forecast f=forecast(fetchCandles(st,24,1825),5);
+                    Forecast f=forecast(localDaily(st.ticker),5);
                     if(f.usable&&f.positive){
                         found++;
                         runOnUiThread(()->{
@@ -861,7 +861,7 @@ public class MainActivity extends Activity {
                         });
                     }
                 }catch(Exception e){errors++;}
-                final String message="Проверено "+checked+" / "+Math.min(30,pool.size())+"; идей "+found+"; ошибок "+errors;
+                final String message="Проверено "+checked+" / "+pool.size()+"; идей "+found+"; ошибок "+errors;
                 runOnUiThread(()->progress.setText(message));
             }
             runOnUiThread(()->button.setEnabled(true));
@@ -933,16 +933,26 @@ public class MainActivity extends Activity {
         String reason;
     }
     // Historical analogues: all training outcomes must end before the prediction date.
+    private ArrayList<Candle> localDaily(String ticker) {
+        ArrayList<Candle> out=new ArrayList<>();
+        ProsperityDatabase db=new ProsperityDatabase(this);
+        try(android.database.Cursor c=db.getReadableDatabase().rawQuery("SELECT begin,open,high,low,close,volume FROM candles WHERE ticker=? AND interval=24 ORDER BY begin",new String[]{ticker})){
+            while(c.moveToNext()){Candle x=new Candle();x.date=c.getString(0);x.open=c.getDouble(1);x.high=c.getDouble(2);x.low=c.getDouble(3);x.close=c.getDouble(4);x.volume=c.getDouble(5);if(x.close>0&&x.low>0&&x.high>=x.low)out.add(x);}
+        }finally{db.close();}
+        return out;
+    }
     private double[] features(ArrayList<Candle> a,int i) {
         double p=a.get(i).close, sum=0, sq=0;
         for(int j=i-19;j<=i;j++){double r=Math.log(a.get(j).close/a.get(j-1).close);sum+=r;sq+=r*r;}
         double vol=Math.sqrt(Math.max(1e-8,sq/20-Math.pow(sum/20,2)));
-        return new double[]{Math.log(p/a.get(i-5).close)/(vol*Math.sqrt(5)),Math.log(p/a.get(i-20).close)/(vol*Math.sqrt(20)),Math.log(p/sma(a,i+1,50))/(vol*Math.sqrt(50)),Math.log(vol)};
+        double volume=0,peak=0;for(int j=i-19;j<=i;j++)volume+=a.get(j).volume/20;
+        for(int j=Math.max(0,i-251);j<=i;j++)peak=Math.max(peak,a.get(j).high);
+        return new double[]{Math.log(p/a.get(i-5).close)/(vol*Math.sqrt(5)),Math.log(p/a.get(i-20).close)/(vol*Math.sqrt(20)),Math.log(p/sma(a,i+1,50))/(vol*Math.sqrt(50)),Math.log(vol),Math.log(p/a.get(Math.max(0,i-120)).close)/(vol*Math.sqrt(120)),Math.log(p/peak),Math.log1p(a.get(i).volume/Math.max(1,volume))};
     }
     private double[] analogues(ArrayList<Candle> a,int at,int h) {
         double[] current=features(a,at);
         TreeMap<Double,Double> nearest=new TreeMap<>();
-        for(int i=49;i+h<=at;i+=Math.max(1,h)){
+        for(int i=251;i+h<=at;i+=Math.max(1,h)){
             double[] x=features(a,i);double d=0;
             for(int j=0;j<x.length;j++)d+=Math.pow(x[j]-current[j],2);
             nearest.put(d+i*1e-12,Math.log(a.get(i+h).close/a.get(i).close));
@@ -953,16 +963,27 @@ public class MainActivity extends Activity {
         Arrays.sort(values);
         return new double[]{values[count/2],values[(int)((count-1)*0.1)],values[(int)((count-1)*0.9)],count};
     }
+    private double[] ensemble(ArrayList<Candle> a,int at,int h){
+        double[] q=analogues(a,at,h);if(q==null)return null;
+        double p=a.get(at).close;
+        double momentum=Math.log(p/a.get(at-120).close)*h/120.0;
+        double reversal=-Math.log(p/sma(a,at+1,20))*Math.min(1,h/20.0);
+        double trend=Math.log(sma(a,at+1,50)/sma(a,at+1,200));
+        double second=trend>0?momentum:reversal;
+        double center=0.5*q[0]+0.25*second;
+        return new double[]{center,Math.min(q[1],center),Math.max(q[2],center),q[3]};
+    }
     private Forecast forecast(ArrayList<Candle> a,int h) {
         Forecast f=new Forecast();f.horizon=h;f.reason="Недостаточно независимых исторических наблюдений";
-        int n=a.size();if(n<200)return f;
+        int n=a.size();if(n<300)return f;
+        for(int i=1;i<n;i++){double ratio=a.get(i).close/a.get(i-1).close;if(!Double.isFinite(ratio)||ratio<=0||ratio>1.5||ratio<0.5){f.reason="Обнаружен крупный разрыв цены; требуется проверка корпоративных событий";return f;}}
         int at=n-1;double p=a.get(at).close;
-        double[] q=analogues(a,at,h);if(q==null)return f;
+        double[] q=ensemble(a,at,h);if(q==null)return f;
         f.samples=(int)q[3];f.base=p*Math.exp(q[0]);f.low=p*Math.exp(q[1]);f.high=p*Math.exp(q[2]);
         f.support=Double.POSITIVE_INFINITY;f.resistance=0;
         for(int i=n-21;i<n-1;i++){f.support=Math.min(f.support,a.get(i).low);f.resistance=Math.max(f.resistance,a.get(i).high);f.turnover+=a.get(i).close*a.get(i).volume/20;}
         double err=0,bench=0;
-        for(int i=99;i+h<at;i+=h){double[] old=analogues(a,i,h);if(old==null)continue;double actual=Math.log(a.get(i+h).close/a.get(i).close);err+=Math.abs(actual-old[0]);bench+=Math.abs(actual);f.tests++;}
+        for(int i=251;i+h<at;i+=h){double[] old=ensemble(a,i,h);if(old==null)continue;double actual=Math.log(a.get(i+h).close/a.get(i).close);err+=Math.abs(actual-old[0]);bench+=Math.abs(actual);f.tests++;}
         f.error=f.tests==0?Double.NaN:err/f.tests;f.benchmark=f.tests==0?Double.NaN:bench/f.tests;
         f.reason="Модель не доказала преимущество над прогнозом неизменной цены";
         if(f.tests<12||!(f.error<f.benchmark))return f;
@@ -973,7 +994,7 @@ public class MainActivity extends Activity {
         }catch(Exception e){f.reason="Дата свечи не проверена";return f;}
         if(f.turnover<1000000){f.reason="Низкий оценочный оборот; требуется проверка ликвидности";return f;}
         f.usable=true;f.reason="Предварительная историческая проверка пройдена";
-        f.positive=q[0]>f.error&&p>sma(a,n,50)&&f.high>p&&f.base-p>Math.max(0,p-f.low);
+        f.positive=q[0]>f.error+0.003&&p>sma(a,n,50)&&f.high>p&&f.base-p>Math.max(0,p-f.low);
         f.negative=q[0]<-f.error&&p<sma(a,n,50);
         return f;
     }
@@ -1152,8 +1173,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 46', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.26"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 47', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.0"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1299,9 +1320,9 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 
 public class CandleBackfillWorker extends Worker {
-    private static final int BATCH_SIZE = 4;
+    private static final int BATCH_SIZE = 8;
     private static final int PAGE_SIZE = 500;
-    private static final int MAX_PAGES = 20;
+    private static final int MAX_PAGES = 100;
 
     public CandleBackfillWorker(Context context, WorkerParameters params) { super(context, params); }
 
@@ -1335,18 +1356,19 @@ public class CandleBackfillWorker extends Worker {
             int offset = progress.getInt("candle_backfill_offset", 0);
             if (offset < 0 || offset >= tickers.size()) offset = 0;
             int processed = 0;
-            while (processed < BATCH_SIZE && offset < tickers.size()) {
+            long deadline=android.os.SystemClock.elapsedRealtime()+240000L;
+            while (processed < BATCH_SIZE && offset < tickers.size() && android.os.SystemClock.elapsedRealtime()<deadline) {
                 if (isStopped()) return Result.retry();
                 String ticker = tickers.get(offset);
                 Exception tickerError = null;
-                for (int attempt = 1; attempt <= 3; attempt++) {
+                for (int attempt = 1; attempt <= 2; attempt++) {
                     try {
                         downloadTicker(context, ticker);
                         tickerError = null;
                         break;
                     } catch (Exception e) {
                         tickerError = e;
-                        if (attempt < 3) {
+                        if (attempt < 2 && android.os.SystemClock.elapsedRealtime()<deadline) {
                             try { Thread.sleep(attempt * 3000L); }
                             catch (InterruptedException interrupted) {
                                 Thread.currentThread().interrupt();
@@ -1364,7 +1386,7 @@ public class CandleBackfillWorker extends Worker {
                     if (detail.length() > 180) detail = detail.substring(0, 180);
                     progress.edit().putString("candle_backfill_last_error", detail)
                         .putString("candle_backfill_last_error_ticker", ticker).apply();
-                    android.util.Log.w("AnalitikaBackfill", "Ticker failed after 3 attempts; it remains eligible on the next pass: " + ticker, tickerError);
+                    android.util.Log.w("AnalitikaBackfill", "Ticker download failed; it remains eligible on the next pass: " + ticker, tickerError);
                 }
                 offset++;
                 processed++;
@@ -1398,7 +1420,7 @@ public class CandleBackfillWorker extends Worker {
 
     private void downloadTicker(Context context, String ticker) throws Exception {
         Calendar calendar = Calendar.getInstance();
-        calendar.add(Calendar.DAY_OF_YEAR, -420);
+        calendar.add(Calendar.DAY_OF_YEAR, -3650);
         String from = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.getTime());
         TreeMap<String, JSONArray> candles = new TreeMap<>();
         int received = 0, rejected = 0;
