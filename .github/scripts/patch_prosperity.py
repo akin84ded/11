@@ -43,6 +43,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
+    private boolean plansReadFailed=false;
     private LinearLayout list, root, analytics, watchList, portfolioList, scanResults;
     private final ExecutorService calendarIo = Executors.newSingleThreadExecutor();
     private final ExecutorService scanIo = Executors.newSingleThreadExecutor();
@@ -458,8 +459,21 @@ public class MainActivity extends Activity {
                 try(InputStream in=c.getInputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}
                 JSONObject one=new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
                 appendAligned(one.getJSONObject("securities"),sc,sr);
-                appendAligned(one.getJSONObject("marketdata"),mc,mr);
+                replaceAlignedQuotes(one.getJSONObject("marketdata"),mc,mr);
             }catch(Exception e){android.util.Log.w("Analitika","Individual quote unavailable: "+ticker,e);}finally{if(c!=null)c.disconnect();}
+        }
+    }
+    private void replaceAlignedQuotes(JSONObject block,JSONArray targetColumns,JSONArray targetRows)throws Exception{
+        JSONArray cols=block.getJSONArray("columns"),rows=block.getJSONArray("data");
+        int t=column(cols,"SECID"),b=column(cols,"BOARDID"),p=column(cols,"LAST");
+        int tt=column(targetColumns,"SECID"),tb=column(targetColumns,"BOARDID");
+        if(t<0||b<0||p<0||tt<0||tb<0)return;
+        for(int i=0;i<rows.length();i++){
+            JSONArray r=rows.optJSONArray(i);if(r==null||!Double.isFinite(r.optDouble(p))||r.optDouble(p)<=0)continue;
+            JSONArray aligned=new JSONArray();
+            for(int j=0;j<targetColumns.length();j++){int k=column(cols,targetColumns.optString(j));aligned.put(k<0?JSONObject.NULL:r.opt(k));}
+            for(int j=targetRows.length()-1;j>=0;j--){JSONArray old=targetRows.optJSONArray(j);if(old!=null&&old.optString(tt).equals(r.optString(t))&&old.optString(tb).equals(r.optString(b)))targetRows.remove(j);}
+            targetRows.put(aligned);
         }
     }
     private void appendAligned(JSONObject block,JSONArray targetColumns,JSONArray targetRows)throws Exception{
@@ -617,21 +631,22 @@ public class MainActivity extends Activity {
         try {
             JSONArray a=new JSONArray(prefs.getString("candidates","[]"));
             for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Candidate c=new Candidate(o.getString("ticker"),o.optDouble("entry"),o.optDouble("stop"),o.optDouble("target"),o.optString("period","Среднесрочный"));c.score=o.optInt("score",0);c.recommendation=o.optString("recommendation","Не оценено");candidates.add(c);}
-        } catch(Exception ignored) {}
+        } catch(Exception ignored) {plansReadFailed=true;}
         try {
             JSONArray a=new JSONArray(prefs.getString("holdings","[]"));
             for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Holding x=new Holding(o.getString("ticker"),o.optDouble("quantity"),o.optDouble("buy"),o.optDouble("stop"),o.optDouble("target"));holdings.add(x);}
-        } catch(Exception ignored) {}
+        } catch(Exception ignored) {plansReadFailed=true;}
         // Do not rewrite persisted plans during loading; a malformed row must not truncate storage.
     }
     private void savePlans() {
+        if(plansReadFailed){android.widget.Toast.makeText(this,"Сохранение заблокировано: исходные записи повреждены. Восстановите резервную копию.",android.widget.Toast.LENGTH_LONG).show();return;}
         try {
             JSONArray a=new JSONArray();
             for(Candidate c:candidates){JSONObject o=new JSONObject();o.put("ticker",c.ticker);o.put("entry",c.entry);o.put("stop",c.stop);o.put("target",c.target);o.put("period",c.period);o.put("score",c.score);o.put("recommendation",c.recommendation);a.put(o);}
             JSONArray h=new JSONArray();
             for(Holding x:holdings){JSONObject o=new JSONObject();o.put("ticker",x.ticker);o.put("quantity",x.quantity);o.put("buy",x.buy);o.put("stop",x.stop);o.put("target",x.target);h.put(o);}
             prefs.edit().putString("candidates",a.toString()).putString("holdings",h.toString()).apply();
-        } catch(Exception ignored) {}
+        } catch(Exception ignored) {plansReadFailed=true;}
     }
     private void candidateDialog(Candidate existing) {
         LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(8),dp(16),0);box.setOrientation(LinearLayout.VERTICAL);
@@ -693,11 +708,13 @@ public class MainActivity extends Activity {
         }
         if(holdings.isEmpty())portfolioList.addView(text("Портфель пуст. Добавьте фактически купленные акции.",14,false));
         double totalCost=0,totalValue=0,totalRiskCash=0;
+        int missingQuotes=0,missingStops=0;
         for(Holding h:new ArrayList<>(holdings)){
             double p=current(h.ticker);double cost=h.quantity*h.buy;totalCost+=cost;
             String currentText=Double.isNaN(p)?"—":number(p)+" ₽";
             String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.US,"%+.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
-            if(!Double.isNaN(p))totalValue+=p*h.quantity;
+            if(Double.isFinite(p)&&p>0)totalValue+=p*h.quantity;else missingQuotes++;
+            if(h.stop<=0||!Double.isFinite(h.stop))missingStops++;
             if(h.stop>0&&Double.isFinite(p))totalRiskCash+=Math.max(0,p-h.stop)*h.quantity;
             String signal=Double.isNaN(p)?"Нет котировки — контроль уровней недоступен":"Держать под наблюдением";
             if(!Double.isNaN(p)&&h.stop>0&&p<=h.stop)signal="Уровень стоп-выхода достигнут";
@@ -719,8 +736,9 @@ public class MainActivity extends Activity {
         }
         if(!holdings.isEmpty()){
             portfolioList.addView(text("Вложено: "+number(totalCost)+" ₽ • Текущая стоимость по доступным котировкам: "+number(totalValue)+" ₽",14,true));
-            double portfolioRiskPct=totalValue>0?totalRiskCash/totalValue*100.0:0;
-            portfolioList.addView(text("Потенциальный убыток до установленных стопов: "+number(totalRiskCash)+" ₽ ("+fmt(portfolioRiskPct)+"% текущей стоимости портфеля). Это оценка по стопам, не максимальный возможный убыток.",13,true));
+            double portfolioRiskPct=totalValue>0&&missingQuotes==0&&missingStops==0?totalRiskCash/totalValue*100.0:Double.NaN;
+            if(missingQuotes>0||missingStops>0)portfolioList.addView(text("Общий риск не определён: без цены "+missingQuotes+", без стопа "+missingStops+".",13,true));
+            portfolioList.addView(text("Частичная оценка убытка до установленных стопов: "+number(totalRiskCash)+" ₽ ("+fmt(portfolioRiskPct)+"% текущей стоимости портфеля). Это оценка по стопам, не максимальный возможный убыток.",13,true));
         }
     }
 
@@ -911,7 +929,7 @@ public class MainActivity extends Activity {
         try{
             android.database.sqlite.SQLiteDatabase db=helper.getWritableDatabase();
             String today=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).toString();
-            db.execSQL("INSERT OR IGNORE INTO forecast_results(ticker,model,asof,horizon,actual_date,actual,evaluated_at) SELECT f.ticker,f.model,f.asof,f.horizon,c.begin,c.close,? FROM forecast_log f JOIN candles c ON c.ticker=f.ticker AND c.interval=24 AND c.begin>f.asof AND substr(c.begin,1,10)<? AND c.close>0 WHERE f.reference>0 AND substr(c.begin,1,10)>date(f.created_at/1000,\'unixepoch\',\'+3 hours\') AND (SELECT COUNT(*) FROM candles x WHERE x.ticker=f.ticker AND x.interval=24 AND x.begin>f.asof AND x.begin<=c.begin)=f.horizon AND NOT EXISTS(SELECT 1 FROM forecast_results r WHERE r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon)",new Object[]{System.currentTimeMillis(),today});
+            db.execSQL("INSERT OR IGNORE INTO forecast_results(ticker,model,asof,horizon,actual_date,actual,evaluated_at) SELECT f.ticker,f.model,f.asof,f.horizon,c.begin,c.close,? FROM forecast_log f JOIN candles c ON c.ticker=f.ticker AND c.interval=24 AND c.begin>f.asof AND substr(c.begin,1,10)<? AND c.close>0 WHERE f.reference>0 AND substr(c.begin,1,10)>date(f.created_at/1000,\'unixepoch\',\'+3 hours\') AND EXISTS(SELECT 1 FROM stock_calendar sc WHERE sc.tradedate=substr(c.begin,1,10) AND sc.is_traded=1) AND (SELECT COUNT(*) FROM stock_calendar sc WHERE sc.tradedate>substr(f.asof,1,10) AND sc.tradedate<=substr(c.begin,1,10) AND sc.is_traded=1)=f.horizon AND (SELECT COUNT(*) FROM stock_calendar sc WHERE sc.tradedate>substr(f.asof,1,10) AND sc.tradedate<=substr(c.begin,1,10))=CAST(julianday(substr(c.begin,1,10))-julianday(substr(f.asof,1,10)) AS INTEGER) AND NOT EXISTS(SELECT 1 FROM forecast_results r WHERE r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon)",new Object[]{System.currentTimeMillis(),today});
             StringBuilder report=new StringBuilder("Фактические результаты (по сохранённым дневным свечам)\n");
             try(android.database.Cursor c=db.rawQuery("SELECT f.model,f.horizon,COUNT(*),AVG(ABS(r.actual-f.base)/f.reference),AVG(ABS(r.actual-f.reference)/f.reference),AVG(CASE WHEN r.actual BETWEEN f.low AND f.high THEN 1.0 ELSE 0.0 END),AVG(CASE WHEN (r.actual-f.reference)*(f.base-f.reference)>0 THEN 1.0 ELSE 0.0 END) FROM forecast_log f JOIN forecast_results r ON r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon GROUP BY f.model,f.horizon",null)){
                 while(c.moveToNext())report.append(c.getString(0)).append(" / ").append(c.getInt(1)).append(" сессий: ").append(c.getInt(2)).append(" результатов; ошибка ").append(fmt(c.getDouble(3)*100)).append("%; базовая ошибка ").append(fmt(c.getDouble(4)*100)).append("%; диапазон ").append(fmt(c.getDouble(5)*100)).append("%; направление ").append(fmt(c.getDouble(6)*100)).append("%\n");
@@ -1352,8 +1370,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 59', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.0"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 60', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.1"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
