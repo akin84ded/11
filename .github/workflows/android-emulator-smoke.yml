@@ -1,0 +1,55 @@
+name: Android emulator smoke
+on:
+  workflow_run:
+    workflows: ["MOS2 Android source check and APK build"]
+    types: [completed]
+    branches: [fix/backfill-calendar-3.14.23]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  smoke:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: |
+            mkdir -p reports
+            APK=$(find apk -name '*.apk' -print -quit)
+            test -n "$APK"
+            adb install "$APK"
+            adb logcat -c
+            adb shell monkey -p ru.mos2.prosperity -c android.intent.category.LAUNCHER 1
+            sleep 30
+            adb shell pidof ru.mos2.prosperity
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml reports/launch.xml
+            adb exec-out screencap -p > reports/launch.png
+            adb shell monkey -p ru.mos2.prosperity --throttle 300 -s 3171 100 > reports/monkey.txt
+            adb shell am force-stop ru.mos2.prosperity
+            adb shell monkey -p ru.mos2.prosperity -c android.intent.category.LAUNCHER 1
+            sleep 15
+            adb shell pidof ru.mos2.prosperity
+            adb logcat -d > reports/logcat.txt
+            if grep -E 'FATAL EXCEPTION|ANR in ru.mos2.prosperity' reports/logcat.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-diagnostics
+          path: reports/
