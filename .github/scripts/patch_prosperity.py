@@ -413,7 +413,11 @@ public class MainActivity extends Activity {
             JSONArray secRows = sec.getJSONArray("data");
             JSONArray mdRows = md.getJSONArray("data");
             if(secRows.length()==0)break;
-            if(!pageSignatures.add(secRows.toString())){android.util.Log.w("Analitika","Повтор каталога; полнота не подтверждена");break;}
+            int keyTicker=column(sec.getJSONArray("columns"),"SECID"),keyBoard=column(sec.getJSONArray("columns"),"BOARDID");
+            if(keyTicker<0||keyBoard<0)throw new IOException("Нет ключей каталога");
+            java.util.TreeSet<String> keys=new java.util.TreeSet<>();
+            for(int j=0;j<secRows.length();j++){JSONArray r=secRows.getJSONArray(j);keys.add(r.optString(keyTicker)+"|"+r.optString(keyBoard));}
+            if(!pageSignatures.add(keys.toString())){android.util.Log.w("Analitika","Повтор ключей каталога; полнота не подтверждена");break;}
             if (securityColumns == null) securityColumns = sec.getJSONArray("columns");
             if (marketColumns == null) marketColumns = md.getJSONArray("columns");
             for (int i = 0; i < secRows.length(); i++) allSecurities.put(secRows.get(i));
@@ -431,7 +435,7 @@ public class MainActivity extends Activity {
         return result;
     }
 
-    private void enrichHeldQuotes(JSONObject result) throws Exception {
+    private void enrichHeldQuotes(JSONObject result,boolean force) throws Exception {
         JSONObject sec=result.getJSONObject("securities"),md=result.getJSONObject("marketdata");
         JSONArray sc=sec.getJSONArray("columns"),mc=md.getJSONArray("columns");
         JSONArray sr=sec.getJSONArray("data"),mr=md.getJSONArray("data");
@@ -441,9 +445,10 @@ public class MainActivity extends Activity {
         for(int i=0;i<mr.length();i++){JSONArray r=mr.optJSONArray(i);if(r!=null&&(r.optDouble(pi,0)>0||(li>=0&&r.optDouble(li,0)>0)))priced.add(r.optString(ti));}
         JSONArray held=new JSONArray(prefs.getString("holdings","[]"));
         HashSet<String> attempted=new HashSet<>();
-        for(int i=0;i<held.length()&&attempted.size()<10;i++){
+        long quoteDeadline=android.os.SystemClock.elapsedRealtime()+25000L;
+        for(int i=0;i<held.length()&&attempted.size()<10&&android.os.SystemClock.elapsedRealtime()<quoteDeadline;i++){
             JSONObject h=held.optJSONObject(i);if(h==null)continue;
-            String ticker=h.optString("ticker");if(ticker.isEmpty()||priced.contains(ticker)||!attempted.add(ticker))continue;
+            String ticker=h.optString("ticker");if(ticker.isEmpty()||(!force&&priced.contains(ticker))||!attempted.add(ticker))continue;
             HttpURLConnection c=null;
             try{
                 String endpoint="https://iss.moex.com/iss/engines/stock/markets/shares/securities/"+java.net.URLEncoder.encode(ticker,"UTF-8")+".json?iss.meta=off&iss.only=securities,marketdata";
@@ -469,10 +474,18 @@ public class MainActivity extends Activity {
         io.execute(() -> {
             HttpURLConnection c = null;
             try {
-                JSONObject data = fetchAllQuotes();
+                JSONObject data;
+                try{data=fetchAllQuotes();}catch(Exception catalogError){
+                    String raw=prefs.getString(CACHE,"");
+                    if(raw.isEmpty())throw catalogError;
+                    JSONObject fallback=new JSONObject(raw);
+                    enrichHeldQuotes(fallback,true);
+                    runOnUiThread(()->{try{parseQuotes(fallback);render(search.getText().toString());status.setText("Каталог недоступен. Показан старый кэш с попыткой обновления отдельных позиций; свежесть не подтверждена.");}catch(Exception e){status.setText("Каталог и резервное обновление недоступны.");}});
+                    return;
+                }
                 if (data == null) throw new IOException("MOEX не вернула каталог инструментов.");
                 final JSONObject result = data;
-                enrichHeldQuotes(result);
+                enrichHeldQuotes(result,false);
                 JSONObject securityBlock = result.getJSONObject("securities");
                 ProsperityDatabase catalogDb = new ProsperityDatabase(this);
                 try { catalogDb.upsertSecurities(securityBlock.getJSONArray("columns"), securityBlock.getJSONArray("data")); catalogDb.upsertSecurityLiquidity(result.getJSONObject("marketdata").getJSONArray("columns"), result.getJSONObject("marketdata").getJSONArray("data")); }
@@ -609,8 +622,7 @@ public class MainActivity extends Activity {
             JSONArray a=new JSONArray(prefs.getString("holdings","[]"));
             for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Holding x=new Holding(o.getString("ticker"),o.optDouble("quantity"),o.optDouble("buy"),o.optDouble("stop"),o.optDouble("target"));holdings.add(x);}
         } catch(Exception ignored) {}
-        // Сохраняем нормализованные уровни старых записей.
-        savePlans();
+        // Do not rewrite persisted plans during loading; a malformed row must not truncate storage.
     }
     private void savePlans() {
         try {
@@ -1114,8 +1126,8 @@ public class MainActivity extends Activity {
     private String historyIntegrity(ArrayList<Candle> a){
         HashSet<String> dates=new HashSet<>();String previous="";
         for(Candle c:a){
-            String day=c.date.substring(0,10);
-            try{java.time.LocalDate.parse(day);}catch(Exception e){return "Некорректная дата свечи";}
+            String day;
+            try{day=c.date.substring(0,10);java.time.LocalDate.parse(day);}catch(Exception e){return "Некорректная дата свечи";}
             if(day.compareTo(previous)<=0||!dates.add(day))return "Нарушена последовательность дневных свечей";
             if(!Double.isFinite(c.close)||!Double.isFinite(c.high)||!Double.isFinite(c.low)||!Double.isFinite(c.volume)||c.low<=0||c.high<c.low||c.close<c.low||c.close>c.high||c.volume<0)return "Некорректные данные OHLCV";
             previous=day;
@@ -1123,12 +1135,14 @@ public class MainActivity extends Activity {
         ProsperityDatabase helper=new ProsperityDatabase(this);
         try{
             String first=a.get(0).date.substring(0,10),last=a.get(a.size()-1).date.substring(0,10);
-            try(android.database.Cursor coverage=helper.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate) FROM stock_calendar",null)){
+            try(android.database.Cursor coverage=helper.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate),COUNT(*) FROM stock_calendar",null)){
                 if(!coverage.moveToFirst()||coverage.isNull(0)||coverage.isNull(1)||coverage.getString(0).compareTo(first)>0||coverage.getString(1).compareTo(last)<0)return "Торговый календарь отсутствует или устарел; полнота истории не подтверждена";
+                long days=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(coverage.getString(0)),java.time.LocalDate.parse(coverage.getString(1)))+1;
+                if(coverage.getLong(2)!=days)return "В календаре есть внутренние пропуски";
             }
             try(android.database.Cursor c=helper.getReadableDatabase().rawQuery("SELECT tradedate FROM stock_calendar WHERE is_traded=1 AND tradedate BETWEEN ? AND ? ORDER BY tradedate",new String[]{first,last})){
                 int missing=0;while(c.moveToNext())if(!dates.contains(c.getString(0)))missing++;
-                if(missing>0)return "Отсутствуют свечи в "+missing+" известных торговых сессиях; требуется проверка";
+                if(missing>0)return "Нет свечей в "+missing+" сессиях: отсутствие торгов или пропуск данных не подтверждены";
             }
         }finally{helper.close();}
         return null;
@@ -1338,8 +1352,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 58', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.4"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 59', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.0"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1521,9 +1535,7 @@ public class CandleBackfillWorker extends Worker {
                 if (tickers.isEmpty()) return Result.retry();
                 JSONArray snapshot = new JSONArray();
                 for (String value : tickers) snapshot.put(value);
-                progress.edit().putString("candle_backfill_queue", snapshot.toString())
-                    .remove("candle_backfill_last_error")
-                    .remove("candle_backfill_last_error_ticker").apply();
+                progress.edit().putString("candle_backfill_queue", snapshot.toString()).apply();
             }
             int offset = progress.getInt("candle_backfill_offset", 0);
             if (offset < 0 || offset >= tickers.size()) offset = 0;
@@ -1762,7 +1774,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             if (!valid.isEmpty()) {
                 db.delete("stock_calendar", null, null);
                 for (ContentValues values : valid) {
-                    db.insertWithOnConflict("stock_calendar", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                    if(db.insertWithOnConflict("stock_calendar", null, values, SQLiteDatabase.CONFLICT_REPLACE)==-1)throw new android.database.SQLException("Ошибка записи календаря");
                     saved++;
                 }
                 saveMeta(db, "stock_calendar_updated", String.valueOf(now), now);
