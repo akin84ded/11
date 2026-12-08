@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private LinearLayout list, root, analytics, watchList, portfolioList, scanResults;
     private final ExecutorService calendarIo = Executors.newSingleThreadExecutor();
+    private final ExecutorService scanIo = Executors.newSingleThreadExecutor();
     private final ArrayList<Candidate> candidates = new ArrayList<>();
     private final ArrayList<Holding> holdings = new ArrayList<>();
     private AutoCompleteTextView search;
@@ -374,7 +375,7 @@ public class MainActivity extends Activity {
         JSONArray allMarketData = new JSONArray();
         JSONArray securityColumns = null, marketColumns = null;
         int pages = 0;
-        for (int start = 0; start < 100000; start += pageSize) {
+        for (int start = 0; start < 100000;) {
             String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,ISIN,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,LAST,CHANGE,VALTODAY,LCURRENTPRICE&limit=" + pageSize + "&start=" + start;
             HttpURLConnection connection = null;
             JSONObject page;
@@ -406,7 +407,9 @@ public class MainActivity extends Activity {
             for (int i = 0; i < secRows.length(); i++) allSecurities.put(secRows.get(i));
             for (int i = 0; i < mdRows.length(); i++) allMarketData.put(mdRows.get(i));
             pages++;
-            if (secRows.length() == 0 || secRows.length() < pageSize) break;
+            if (secRows.length() == 0) break;
+            start += secRows.length();
+            if(start>=100000)throw new IOException("Каталог не загружен полностью");
         }
         if (securityColumns == null || allSecurities.length() == 0) throw new IOException("Каталог MOEX пуст или недоступен.");
         JSONObject result = new JSONObject();
@@ -428,8 +431,8 @@ public class MainActivity extends Activity {
                 ProsperityDatabase catalogDb = new ProsperityDatabase(this);
                 try { catalogDb.upsertSecurities(securityBlock.getJSONArray("columns"), securityBlock.getJSONArray("data")); catalogDb.upsertSecurityLiquidity(result.getJSONObject("marketdata").getJSONArray("columns"), result.getJSONObject("marketdata").getJSONArray("data")); }
                 finally { catalogDb.close(); }
-                prefs.edit().putString(CACHE,result.toString()).putLong("updated",System.currentTimeMillis()).apply();
-                runOnUiThread(() -> { try { parseQuotes(result); render(search.getText().toString()); status.setText("Котировки MOEX обновлены: "+stocks.size()+" инструментов. Кэш сохранён на устройстве."); } catch(Exception parseError) { status.setText("MOEX ответила, но котировки не удалось обработать. Старые данные не заменены. ("+parseError.getMessage()+")"); new AlertDialog.Builder(this).setTitle("Ошибка данных MOEX").setMessage(parseError.getMessage()).setPositiveButton("OK",null).show(); } });
+
+                runOnUiThread(() -> { try { parseQuotes(result); prefs.edit().putString(CACHE,result.toString()).putLong("updated",System.currentTimeMillis()).apply(); render(search.getText().toString()); status.setText("Котировки MOEX обновлены: "+stocks.size()+" инструментов. Кэш сохранён на устройстве."); } catch(Exception parseError) { status.setText("MOEX ответила, но котировки не удалось обработать. Старые данные не заменены. ("+parseError.getMessage()+")"); new AlertDialog.Builder(this).setTitle("Ошибка данных MOEX").setMessage(parseError.getMessage()).setPositiveButton("OK",null).show(); } });
             } catch(Exception ex) {
                 runOnUiThread(() -> status.setText("Не удалось подключиться к MOEX по HTTPS. Проверьте интернет, VPN, дату и время устройства. Сохранённые данные не удалены. ("+ex.getMessage()+")"));
             } finally { if(c!=null)c.disconnect(); }
@@ -455,7 +458,7 @@ public class MainActivity extends Activity {
                 double pct = Double.NaN;
                 try { if(p!=null && p!=JSONObject.NULL && ch!=null && ch!=JSONObject.NULL) { double last=Double.parseDouble(p.toString()), delta=Double.parseDouble(ch.toString()); double prev=last-delta; if(prev>0) pct=(delta/prev)*100.0; } } catch(Exception ignored) {}
                 String source="LAST";
-                if(p==null||p==JSONObject.NULL||q.optDouble(pi,0)<=0){int li=column(mCols,"LCURRENTPRICE"),prev=column(sCols,"PREVPRICE");p=q!=null&&li>=0&&q.optDouble(li,0)>0?q.opt(li):null;source="LCURRENTPRICE";if(p==null){p=prev>=0?r.opt(prev):null;source="PREVPRICE";}pct=Double.NaN;ch=null;}
+                if(p==null||p==JSONObject.NULL||q.optDouble(pi,0)<=0){int li=column(mCols,"LCURRENTPRICE"),prev=column(sCols,"PREVPRICE");p=q!=null&&li>=0&&q.optDouble(li,0)>0?q.opt(li):null;source="LCURRENTPRICE";if(p==null){p=prev>=0&&r.optDouble(prev,0)>0?r.opt(prev):null;source=p==null?"Нет цены":"PREVPRICE";}pct=Double.NaN;ch=null;}
                 Stock item=new Stock(ticker,name,number(p),number(ch),pct);item.source=source;
                 Stock old=null;for(Stock existing:parsed)if(existing.ticker.equals(ticker)){old=existing;break;}
                 if(old==null)parsed.add(item);else if("—".equals(old.price)||("LAST".equals(source)&&!"LAST".equals(old.source))){parsed.remove(old);parsed.add(item);}
@@ -864,7 +867,7 @@ public class MainActivity extends Activity {
         ProsperityDatabase db=new ProsperityDatabase(this);
         try{
             android.content.ContentValues v=new android.content.ContentValues();
-            v.put("ticker",ticker);v.put("model","3.15.3");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
+            v.put("ticker",ticker);v.put("model","3.15.4");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
             v.put("reference",f.reference);v.put("low",f.low);v.put("base",f.base);v.put("high",f.high);v.put("decision",f.positive?"WATCH_ENTRY":f.negative?"REVIEW_RISK":"WAIT");v.put("tests",f.tests);v.put("error",f.error);
             db.getWritableDatabase().insertWithOnConflict("forecast_log",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
         }finally{db.close();}
@@ -887,7 +890,7 @@ public class MainActivity extends Activity {
         MarketContext m=new MarketContext();ArrayList<Double> r20=new ArrayList<>(),r60=new ArrayList<>();HashSet<String> seen=new HashSet<>();
         for(Stock st:pool){
             if(!seen.add(st.ticker))continue;
-            ArrayList<Candle> a=localDaily(st.ticker);if(!freshDaily(a))continue;
+            ArrayList<Candle> a=completedDaily(localDaily(st.ticker));if(!freshDaily(a))continue;
             double x=trailingReturn(a,20),y=trailingReturn(a,60);
             if(!Double.isFinite(x)||!Double.isFinite(y))continue;
             r20.add(x);r60.add(y);if(x>0)m.rising++;else if(x<0)m.falling++;
@@ -903,18 +906,18 @@ public class MainActivity extends Activity {
         TextView progress=text("Проверяю локальную историю рынка…",14,false);scanResults.addView(progress);
         ArrayList<Stock> pool=new ArrayList<>(stocks);
         pool.sort((a,b)->a.ticker.compareTo(b.ticker));
-        io.execute(()->{
+        scanIo.execute(()->{
             int checked=0,errors=0,blocked=0;
             ArrayList<RankedIdea> ideas=new ArrayList<>();
             MarketContext market;try{market=marketContext(pool);}catch(Exception e){market=new MarketContext();}
             final String marketSummary="Режим выборки: "+market.regime+"; свежая история: "+market.count+"; медиана 20 сессий: "+("Недостаточно данных".equals(market.regime)?"—":fmt(market.median20*100)+"%");
             HashSet<String> seen=new HashSet<>();
             for(Stock st:pool){
-                if(isFinishing()||isDestroyed())break;
+                if(Thread.currentThread().isInterrupted()||isFinishing()||isDestroyed())break;
                 if(!seen.add(st.ticker))continue;
                 checked++;
                 try{
-                    ArrayList<Candle> daily=localDaily(st.ticker);
+                    ArrayList<Candle> daily=completedDaily(localDaily(st.ticker));
                     Forecast f=forecast(daily,5);
                     logForecast(st.ticker,daily,f);
                     if(!f.usable)blocked++;
@@ -959,11 +962,13 @@ public class MainActivity extends Activity {
                 score=Math.max(-6,Math.min(6,score));
                 ArrayList<Candle> daily=interval==24?a:fetchCandles(selected,24,3650);
                 int horizon=interval==10?5:interval==60?60:252;
+                daily=completedDaily(daily);
                 Forecast prediction=forecast(daily,horizon);
+                logForecast(c.ticker,daily,prediction);
                 c.score=score;
                 c.recommendation=!prediction.usable?"ЖДАТЬ — прогноз не подтверждён":prediction.positive?"РАССМОТРЕТЬ ВХОД ПОСЛЕ ПОДТВЕРЖДЕНИЯ":prediction.negative?"НЕ ВХОДИТЬ / ПЕРЕСМОТРЕТЬ РИСК":"НАБЛЮДАТЬ";
                 savePlans();
-                String report="Период: "+c.period+"\nОценка тренда: "+score+"/6\n"+forecastReport(daily,horizon)+"\nРанее сохранённые уровни не изменены автоматически.";
+                String report="Период: "+c.period+"\nОценка тренда: "+score+"/6\n"+forecastReport(prediction,horizon)+"\nРанее сохранённые уровни не изменены автоматически.";
                 runOnUiThread(()->{renderPlans();status.setText("Оценка кандидата "+c.ticker+" завершена.");new AlertDialog.Builder(this).setTitle("Рекомендация: "+c.ticker).setMessage(report).setPositiveButton("Понятно",null).show();});
             }catch(Exception e){runOnUiThread(()->{status.setText("Не удалось оценить "+c.ticker);new AlertDialog.Builder(this).setTitle("Анализ недоступен").setMessage(e.getMessage()).setPositiveButton("OK",null).show();});}
         });
@@ -1047,7 +1052,13 @@ public class MainActivity extends Activity {
         double center=0.5*q[0]+0.25*second;
         return new double[]{center,Math.min(q[1],center),Math.max(q[2],center),q[3]};
     }
+    private ArrayList<Candle> completedDaily(ArrayList<Candle> input){
+        ArrayList<Candle> result=new ArrayList<>();String today=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).toString();
+        for(Candle c:input)if(c.date!=null&&c.date.length()>=10&&c.date.substring(0,10).compareTo(today)<0)result.add(c);
+        return result;
+    }
     private Forecast forecast(ArrayList<Candle> a,int h) {
+        a=completedDaily(a);
         Forecast f=new Forecast();f.horizon=h;f.reason="Недостаточно независимых исторических наблюдений";
         int n=a.size();if(n<300)return f;
         for(int i=1;i<n;i++){double ratio=a.get(i).close/a.get(i-1).close;if(!Double.isFinite(ratio)||ratio<=0||ratio>1.5||ratio<0.5){f.reason="Обнаружен крупный разрыв цены; требуется проверка корпоративных событий";return f;}}
@@ -1066,14 +1077,16 @@ public class MainActivity extends Activity {
             long age=java.time.temporal.ChronoUnit.DAYS.between(last,java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")));
             if(age<0||age>7){f.reason="История устарела";return f;}
         }catch(Exception e){f.reason="Дата свечи не проверена";return f;}
-        if(f.turnover<1000000){f.reason="Низкий оценочный оборот; требуется проверка ликвидности";return f;}
+        if(!Double.isFinite(f.turnover)||!Double.isFinite(f.base)||!Double.isFinite(f.low)||!Double.isFinite(f.high)||f.turnover<1000000){f.reason="Низкий оценочный оборот; требуется проверка ликвидности";return f;}
         f.usable=true;f.reason="Предварительная историческая проверка пройдена";
         f.positive=q[0]>f.error+0.003&&p>sma(a,n,50)&&f.high>p&&f.base-p>Math.max(0,p-f.low);
         f.negative=q[0]<-f.error&&p<sma(a,n,50);
         return f;
     }
     private String forecastReport(ArrayList<Candle> a,int h) {
-        Forecast f=forecast(a,h);
+        return forecastReport(forecast(a,h),h);
+    }
+    private String forecastReport(Forecast f,int h){
         StringBuilder b=new StringBuilder("\nПРОГНОЗ: "+h+" торговых сессий\n");
         b.append(f.reason).append(".\n");
         if(f.samples==0)return b.append("Действие: ждать данных.\n").toString();
@@ -1199,7 +1212,7 @@ public class MainActivity extends Activity {
             .setPositiveButton("Сохранить",(d,w)->{String n=input.getText().toString().trim(); prefs.edit().putString("note_"+s.ticker,n).apply(); view.setText(n.isEmpty()?"Заметок пока нет":"Заметка: "+n); button.setText(n.isEmpty()?"Добавить заметку":"Изменить заметку");})
             .setNegativeButton("Отмена",null).show();
     }
-    @Override protected void onDestroy(){ super.onDestroy(); io.shutdown(); }
+    @Override protected void onDestroy(){ super.onDestroy(); io.shutdown(); calendarIo.shutdown(); scanIo.shutdownNow(); }
 }
 ''', encoding="utf-8")
 
@@ -1248,8 +1261,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 50', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.3"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 51', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.4"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1308,7 +1321,7 @@ public class PriceMonitorWorker extends Worker {
         final int pageSize=1000;
         JSONArray allRows=new JSONArray(), columns=null;
         int pages=0;
-        for(int start=0;start<100000;start+=pageSize) {
+        for(int start=0;start<100000;) {
             String path="/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=marketdata&marketdata.columns=SECID,LAST,CHANGE&limit="+pageSize+"&start="+start;
             HttpURLConnection c=null;
             JSONObject page;
@@ -1326,7 +1339,9 @@ public class PriceMonitorWorker extends Worker {
             if(columns==null) columns=md.getJSONArray("columns");
             for(int i=0;i<rows.length();i++) allRows.put(rows.get(i));
             pages++;
-            if(rows.length()==0||rows.length()<pageSize) break;
+            if(rows.length()==0) break;
+            start+=rows.length();
+            if(start>=100000)throw new IOException("Неполный каталог котировок");
         }
         if(columns==null||allRows.length()==0) throw new IOException("MOEX returned empty market data");
         return new JSONObject().put("marketdata",new JSONObject().put("columns",columns).put("data",allRows));
