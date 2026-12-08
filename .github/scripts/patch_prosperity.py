@@ -867,7 +867,7 @@ public class MainActivity extends Activity {
         ProsperityDatabase db=new ProsperityDatabase(this);
         try{
             android.content.ContentValues v=new android.content.ContentValues();
-            v.put("ticker",ticker);v.put("model","3.15.4");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
+            v.put("ticker",ticker);v.put("model","3.15.5");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
             v.put("reference",f.reference);v.put("low",f.low);v.put("base",f.base);v.put("high",f.high);v.put("decision",f.positive?"WATCH_ENTRY":f.negative?"REVIEW_RISK":"WAIT");v.put("tests",f.tests);v.put("error",f.error);
             db.getWritableDatabase().insertWithOnConflict("forecast_log",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
         }finally{db.close();}
@@ -1057,21 +1057,41 @@ public class MainActivity extends Activity {
         for(Candle c:input)if(c.date!=null&&c.date.length()>=10&&c.date.substring(0,10).compareTo(today)<0)result.add(c);
         return result;
     }
+    private String historyIntegrity(ArrayList<Candle> a){
+        HashSet<String> dates=new HashSet<>();String previous="";
+        for(Candle c:a){
+            String day=c.date.substring(0,10);
+            try{java.time.LocalDate.parse(day);}catch(Exception e){return "Некорректная дата свечи";}
+            if(day.compareTo(previous)<=0||!dates.add(day))return "Нарушена последовательность дневных свечей";
+            if(!Double.isFinite(c.close)||!Double.isFinite(c.high)||!Double.isFinite(c.low)||!Double.isFinite(c.volume)||c.low<=0||c.high<c.low||c.close<c.low||c.close>c.high||c.volume<0)return "Некорректные данные OHLCV";
+            previous=day;
+        }
+        ProsperityDatabase helper=new ProsperityDatabase(this);
+        try{
+            String first=a.get(0).date.substring(0,10),last=a.get(a.size()-1).date.substring(0,10);
+            try(android.database.Cursor c=helper.getReadableDatabase().rawQuery("SELECT tradedate FROM stock_calendar WHERE is_traded=1 AND tradedate BETWEEN ? AND ? ORDER BY tradedate",new String[]{first,last})){
+                int missing=0;while(c.moveToNext())if(!dates.contains(c.getString(0)))missing++;
+                if(missing>0)return "Отсутствуют свечи в "+missing+" известных торговых сессиях; требуется проверка";
+            }
+        }finally{helper.close();}
+        return null;
+    }
     private Forecast forecast(ArrayList<Candle> a,int h) {
         a=completedDaily(a);
         Forecast f=new Forecast();f.horizon=h;f.reason="Недостаточно независимых исторических наблюдений";
         int n=a.size();if(n<300)return f;
         for(int i=1;i<n;i++){double ratio=a.get(i).close/a.get(i-1).close;if(!Double.isFinite(ratio)||ratio<=0||ratio>1.5||ratio<0.5){f.reason="Обнаружен крупный разрыв цены; требуется проверка корпоративных событий";return f;}}
+        String integrity=historyIntegrity(a);if(integrity!=null){f.reason=integrity;return f;}
         int at=n-1;double p=a.get(at).close;
         double[] q=ensemble(a,at,h);if(q==null)return f;
         f.samples=(int)q[3];f.base=p*Math.exp(q[0]);f.low=p*Math.exp(q[1]);f.high=p*Math.exp(q[2]);
         f.support=Double.POSITIVE_INFINITY;f.resistance=0;
         for(int i=n-21;i<n-1;i++){f.support=Math.min(f.support,a.get(i).low);f.resistance=Math.max(f.resistance,a.get(i).high);f.turnover+=a.get(i).close*a.get(i).volume/20;}
-        double err=0,bench=0;int covered=0,correct=0;f.reference=p;
-        for(int i=251;i+h<at;i+=h){double[] old=ensemble(a,i,h);if(old==null)continue;double actual=Math.log(a.get(i+h).close/a.get(i).close);err+=Math.abs(actual-old[0]);bench+=Math.abs(actual);if(actual>=old[1]&&actual<=old[2])covered++;if(Math.signum(actual)==Math.signum(old[0]))correct++;f.tests++;}
+        double err=0,bench=0;int covered=0,correct=0,up=0,down=0;f.reference=p;
+        for(int i=251;i+h<at;i+=h){double[] old=ensemble(a,i,h);if(old==null)continue;double actual=Math.log(a.get(i+h).close/a.get(i).close);err+=Math.abs(actual-old[0]);bench+=Math.abs(actual);if(actual>=old[1]&&actual<=old[2])covered++;if(Math.signum(actual)==Math.signum(old[0]))correct++;if(actual>0)up++;else if(actual<0)down++;f.tests++;}
         f.coverage=f.tests==0?Double.NaN:(double)covered/f.tests;f.direction=f.tests==0?Double.NaN:(double)correct/f.tests;f.error=f.tests==0?Double.NaN:err/f.tests;f.benchmark=f.tests==0?Double.NaN:bench/f.tests;
         f.reason="Модель не доказала преимущество над прогнозом неизменной цены";
-        if(f.tests<20||!(f.error<f.benchmark)||f.direction<0.5)return f;
+        if(f.tests<20||!(f.error<f.benchmark)||f.direction<=Math.max(up,down)/(double)f.tests)return f;
         try {
             java.time.LocalDate last=java.time.LocalDate.parse(a.get(at).date.substring(0,10));
             long age=java.time.temporal.ChronoUnit.DAYS.between(last,java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")));
@@ -1093,7 +1113,7 @@ public class MainActivity extends Activity {
         b.append("Негативный / базовый / позитивный ориентир: ").append(fmt(f.low)).append(" / ").append(fmt(f.base)).append(" / ").append(fmt(f.high)).append(" ₽\n");
         b.append("Аналогов: ").append(f.samples).append("; исторических проверок: ").append(f.tests).append("; ошибка модели / неизменной цены: ").append(fmt(f.error*100)).append(" / ").append(fmt(f.benchmark*100)).append("% (лог-доходность).\n");
         b.append("Историческое попадание в диапазон: ").append(fmt(f.coverage*100)).append("%; совпадение направления: ").append(fmt(f.direction*100)).append("%\n");
-        b.append("Это эмпирические квантили, не гарантии и не калиброванные вероятности.\n");
+        b.append("Это экспериментальные диапазоны цен без учёта дивидендов; не калиброванные вероятности.\n");
         if(!f.usable)return b.append("Действие: ждать; торговый сигнал заблокирован.\n").toString();
         b.append(f.positive?"Вне позиции: рассмотреть вход после подтверждения пробоя и объёма. В позиции: удерживать при сохранении сценария.":f.negative?"Вне позиции: не входить. В позиции: пересмотреть риск и рассмотреть сокращение.":"Вне позиции: ждать. В позиции: наблюдать и пересматривать прогноз.").append("\n");
         b.append("Уровни наблюдения: поддержка ").append(fmt(f.support)).append("; сопротивление ").append(fmt(f.resistance)).append(" ₽. Пересмотр при закрытии ниже поддержки, ухудшении прогноза или новых событиях. Проверить спред, отчётность, комиссии и риск портфеля вручную.\n");
@@ -1261,8 +1281,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 51', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.4"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 52', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.5"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
