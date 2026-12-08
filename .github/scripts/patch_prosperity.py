@@ -311,15 +311,20 @@ public class MainActivity extends Activity {
                 }
                 if (dateIndex < 0 || tradedIndex < 0 || reasonIndex < 0)
                     throw new IOException("Unexpected MOEX calendar columns for " + from + ".." + till);
+                HashSet<String> calendarDates=new HashSet<>();
                 for (int i=0; i<rows.length(); i++) {
                     JSONArray source = rows.optJSONArray(i);
                     if (source == null) continue;
                     JSONArray row = new JSONArray();
-                    row.put(source.opt(dateIndex));
+                    String day=source.optString(dateIndex);java.time.LocalDate.parse(day);
+                    if(day.compareTo(from)<0||day.compareTo(till)>0||!calendarDates.add(day))throw new IOException("Некорректная дата календаря "+day);
+                    row.put(day);
                     row.put(source.opt(tradedIndex));
                     row.put(source.opt(reasonIndex));
                     combinedRows.put(row);
                 }
+                long expectedDays=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(from),java.time.LocalDate.parse(till))+1;
+                if(calendarDates.size()!=expectedDays)throw new IOException("Неполный календарь "+from+".."+till);
             } finally {
                 if (connection != null) connection.disconnect();
             }
@@ -342,11 +347,15 @@ public class MainActivity extends Activity {
             try {
                 String calendarWarning = "";
                 try {
+                    long lastCalendar=prefs.getLong("calendar_verified_at",0);
+                    if(System.currentTimeMillis()-lastCalendar>86400000L){
                     JSONObject calendar = fetchStockCalendar();
                     int expected = calendar.getJSONArray("data").length();
                     int saved = db.replaceStockCalendar(calendar.getJSONArray("columns"), calendar.getJSONArray("data"));
                     if (saved == 0 || saved != expected)
                         throw new IOException("MOEX calendar validation failed: expected " + expected + ", saved " + saved);
+                    prefs.edit().putLong("calendar_verified_at",System.currentTimeMillis()).apply();
+                    }
                 } catch (Exception calendarError) {
                     calendarWarning = "\nКалендарь MOEX не обновлён: " +
                         (calendarError.getMessage()==null?calendarError.getClass().getSimpleName():calendarError.getMessage()) +
@@ -422,6 +431,39 @@ public class MainActivity extends Activity {
         return result;
     }
 
+    private void enrichHeldQuotes(JSONObject result) throws Exception {
+        JSONObject sec=result.getJSONObject("securities"),md=result.getJSONObject("marketdata");
+        JSONArray sc=sec.getJSONArray("columns"),mc=md.getJSONArray("columns");
+        JSONArray sr=sec.getJSONArray("data"),mr=md.getJSONArray("data");
+        int ti=column(mc,"SECID"),pi=column(mc,"LAST"),li=column(mc,"LCURRENTPRICE");
+        if(ti<0||pi<0)return;
+        HashSet<String> priced=new HashSet<>();
+        for(int i=0;i<mr.length();i++){JSONArray r=mr.optJSONArray(i);if(r!=null&&(r.optDouble(pi,0)>0||(li>=0&&r.optDouble(li,0)>0)))priced.add(r.optString(ti));}
+        JSONArray held=new JSONArray(prefs.getString("holdings","[]"));
+        HashSet<String> attempted=new HashSet<>();
+        for(int i=0;i<held.length()&&attempted.size()<10;i++){
+            JSONObject h=held.optJSONObject(i);if(h==null)continue;
+            String ticker=h.optString("ticker");if(ticker.isEmpty()||priced.contains(ticker)||!attempted.add(ticker))continue;
+            HttpURLConnection c=null;
+            try{
+                String endpoint="https://iss.moex.com/iss/engines/stock/markets/shares/securities/"+java.net.URLEncoder.encode(ticker,"UTF-8")+".json?iss.meta=off&iss.only=securities,marketdata";
+                c=(HttpURLConnection)new URL(endpoint).openConnection();c.setConnectTimeout(5000);c.setReadTimeout(8000);
+                if(c.getResponseCode()!=200)continue;
+                ByteArrayOutputStream out=new ByteArrayOutputStream();
+                try(InputStream in=c.getInputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1)out.write(b,0,n);}
+                JSONObject one=new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
+                appendAligned(one.getJSONObject("securities"),sc,sr);
+                appendAligned(one.getJSONObject("marketdata"),mc,mr);
+            }catch(Exception e){android.util.Log.w("Analitika","Individual quote unavailable: "+ticker,e);}finally{if(c!=null)c.disconnect();}
+        }
+    }
+    private void appendAligned(JSONObject block,JSONArray targetColumns,JSONArray targetRows)throws Exception{
+        JSONArray cols=block.getJSONArray("columns"),rows=block.getJSONArray("data");
+        for(int i=0;i<rows.length();i++){JSONArray source=rows.optJSONArray(i);if(source==null)continue;JSONArray row=new JSONArray();
+            for(int j=0;j<targetColumns.length();j++){int k=column(cols,targetColumns.optString(j));row.put(k<0?JSONObject.NULL:source.opt(k));}
+            targetRows.put(row);
+        }
+    }
     private void refreshQuotes() {
         status.setText("Получаю актуальные котировки MOEX…");
         io.execute(() -> {
@@ -430,6 +472,7 @@ public class MainActivity extends Activity {
                 JSONObject data = fetchAllQuotes();
                 if (data == null) throw new IOException("MOEX не вернула каталог инструментов.");
                 final JSONObject result = data;
+                enrichHeldQuotes(result);
                 JSONObject securityBlock = result.getJSONObject("securities");
                 ProsperityDatabase catalogDb = new ProsperityDatabase(this);
                 try { catalogDb.upsertSecurities(securityBlock.getJSONArray("columns"), securityBlock.getJSONArray("data")); catalogDb.upsertSecurityLiquidity(result.getJSONObject("marketdata").getJSONArray("columns"), result.getJSONObject("marketdata").getJSONArray("data")); }
@@ -1295,8 +1338,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 57', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.3"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 58', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.4"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
