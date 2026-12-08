@@ -654,8 +654,9 @@ public class MainActivity extends Activity {
         String from=String.format(Locale.US,"%tF",cal);
         ArrayList<Candle> result=new ArrayList<>();
         int receivedRows=0, rejectedRows=0;
-        for(int page=0;page<10;page++) {
-            String path="/iss/engines/stock/markets/shares/securities/"+URLEncoder.encode(stock.ticker,"UTF-8")+"/candles.json?from="+from+"&interval="+interval+"&start="+(page*500);
+        int start=0;
+        for(int page=0;page<100;page++) {
+            String path="/iss/engines/stock/markets/shares/securities/"+URLEncoder.encode(stock.ticker,"UTF-8")+"/candles.json?from="+from+"&interval="+interval+"&start="+start;
             JSONObject data=null; Exception last=null;
             for(String scheme:new String[]{"https"}) {
                 HttpURLConnection c=null;
@@ -688,7 +689,9 @@ public class MainActivity extends Activity {
                     x.low > Math.min(x.open, x.close) || x.volume < 0) { rejectedRows++; continue; }
                 result.add(x);
             }
-            if(rows.length()<500)break;
+            if(rows.length()==0)break;
+            start+=rows.length();
+            if(page==99)throw new IOException("История превышает предел страниц; неполные данные не используются");
         }
         // Sort and deduplicate by MOEX candle begin timestamp before analysis/storage.
         TreeMap<String,Candle> ordered = new TreeMap<>();
@@ -973,9 +976,7 @@ public class MainActivity extends Activity {
         double quality=dNorm*0.50+hNorm*0.30+mNorm*0.20;
         boolean aligned=(daily>0&&hp!=-99&&hp>0&&mp!=-99&&mp>0);
         String verdict=quality>=70&&daily>=2&&aligned?"СИЛЬНЫЕ УСЛОВИЯ ДЛЯ НАБЛЮДЕНИЯ":(quality<35||daily<=-2)?"СЛАБЫЙ ФОН — НЕ СПЕШИТЬ":"НЕЙТРАЛЬНО — ЖДАТЬ ПОДТВЕРЖДЕНИЯ";
-        double entry=Math.min(p-0.25*atr,Math.max(s20,support)); if(entry<=0||entry>p)entry=p-0.25*atr;
-        double stop=Math.max(0,entry-1.5*atr),target=entry+3.0*atr;
-        double riskPct=entry>0?(entry-stop)/entry*100:0, rewardPct=entry>0?(target-entry)/entry*100:0;
+        
         StringBuilder b=new StringBuilder();
         b.append("ВЫВОД: ").append(verdict).append("\nКачество условий: ").append(fmt(quality)).append("/100 (не вероятность прибыли).\n");
         b.append("Веса: дневной 50%, часовой 30%, 10 минут 20%. Совпадение направлений: ").append(aligned?"да":"не подтверждено / часть данных отсутствует").append(".\n");
@@ -1258,7 +1259,7 @@ import java.util.*;
 public class CandleBackfillWorker extends Worker {
     private static final int BATCH_SIZE = 4;
     private static final int PAGE_SIZE = 500;
-    private static final int MAX_PAGES = 3;
+    private static final int MAX_PAGES = 20;
 
     public CandleBackfillWorker(Context context, WorkerParameters params) { super(context, params); }
 
@@ -1359,10 +1360,11 @@ public class CandleBackfillWorker extends Worker {
         String from = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.getTime());
         TreeMap<String, JSONArray> candles = new TreeMap<>();
         int received = 0, rejected = 0;
+        int start=0;
         for (int page = 0; page < MAX_PAGES; page++) {
             String path = "/iss/engines/stock/markets/shares/securities/" +
                 URLEncoder.encode(ticker, "UTF-8") +
-                "/candles.json?from=" + from + "&interval=24&start=" + (page * PAGE_SIZE);
+                "/candles.json?from=" + from + "&interval=24&start=" + start;
             JSONObject response = getJson("https://iss.moex.com" + path);
             JSONObject block = response.getJSONObject("candles");
             JSONArray columns = block.getJSONArray("columns");
@@ -1386,8 +1388,9 @@ public class CandleBackfillWorker extends Worker {
                     low > Math.min(open, close) || volume < 0) { rejected++; continue; }
                 candles.put(begin, new JSONArray().put(begin).put(open).put(high).put(low).put(close).put(volume));
             }
-            if (rows.length() < PAGE_SIZE) break;
-            if (page == MAX_PAGES - 1) android.util.Log.i("AnalitikaBackfill", ticker + " reached page cap");
+            if (rows.length() == 0) break;
+            start += rows.length();
+            if (page == MAX_PAGES - 1) throw new IOException("Неполная история: достигнут предел страниц");
         }
         JSONArray valid = new JSONArray();
         for (JSONArray row : candles.values()) valid.put(row);
