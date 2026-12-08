@@ -43,7 +43,8 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
-    private LinearLayout list, root, analytics, watchList, portfolioList;
+    private LinearLayout list, root, analytics, watchList, portfolioList, scanResults;
+    private final ExecutorService calendarIo = Executors.newSingleThreadExecutor();
     private final ArrayList<Candidate> candidates = new ArrayList<>();
     private final ArrayList<Holding> holdings = new ArrayList<>();
     private AutoCompleteTextView search;
@@ -55,7 +56,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_EXPORT_BACKUP = 8101;
     private static final int REQUEST_IMPORT_BACKUP = 8102;
     private static class Stock {
-        String ticker, name, price, change;
+        String ticker, name, price, change; String source="LAST";
         double changePct;
         Stock(String t, String n, String p, String c, double pct) { ticker=t; name=n; price=p; change=c; changePct=pct; }
     }
@@ -190,12 +191,16 @@ public class MainActivity extends Activity {
         exportBackup.setOnClickListener(v -> chooseBackupExport());
         importBackup.setOnClickListener(v -> chooseBackupImport());
         root = panels[1];
+        Button scan=new Button(this);scan.setText("Найти перспективные акции");root.addView(scan);
+        scanResults=new LinearLayout(this);scanResults.setOrientation(LinearLayout.VERTICAL);root.addView(scanResults);
+        scan.setOnClickListener(v->scanProspects(scan));
         root.addView(text("Кандидаты — план входа", 20, true));
         root.addView(text("Добавляйте интересующие тикеры вручную и задавайте цену входа, стоп и цель.",12,false));
         Button addCandidate = new Button(this); addCandidate.setText("Добавить кандидата");
         root.addView(addCandidate); watchList = new LinearLayout(this); watchList.setOrientation(LinearLayout.VERTICAL); root.addView(watchList);
         addCandidate.setOnClickListener(v -> candidateDialog(null));
         root = panels[0];
+        Button refreshPortfolio=new Button(this);refreshPortfolio.setText("Обновить котировки");root.addView(refreshPortfolio);refreshPortfolio.setOnClickListener(v->refreshQuotes());
         root.addView(text("Мои акции — портфель", 20, true));
         root.addView(text("Здесь учитываются только ваши реальные позиции: количество и цена покупки.",12,false));
         Button addHolding = new Button(this); addHolding.setText("Добавить акцию в портфель");
@@ -263,8 +268,8 @@ public class MainActivity extends Activity {
             HttpURLConnection connection = null;
             try {
                 connection = (HttpURLConnection)new URL(endpoint).openConnection();
-                connection.setConnectTimeout(12000);
-                connection.setReadTimeout(25000);
+                connection.setConnectTimeout(20000);
+                connection.setReadTimeout(45000);
                 connection.setRequestProperty("User-Agent", "Analitika-Android/1.0");
                 connection.setRequestProperty("Accept", "application/json");
                 int code = connection.getResponseCode();
@@ -327,7 +332,7 @@ public class MainActivity extends Activity {
     private void updateCandleQualityStatus() {
         if (candleQualityStatus == null) return;
         candleQualityStatus.setText("Загружаю календарь MOEX и проверяю историю…");
-        io.execute(() -> {
+        calendarIo.execute(() -> {
             String report;
             ProsperityDatabase db = new ProsperityDatabase(this);
             try {
@@ -367,7 +372,7 @@ public class MainActivity extends Activity {
         JSONArray securityColumns = null, marketColumns = null;
         int pages = 0;
         for (int start = 0; start < 100000; start += pageSize) {
-            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,ISIN,LISTLEVEL&marketdata.columns=SECID,LAST,CHANGE,VALTODAY&limit=" + pageSize + "&start=" + start;
+            String endpoint = "/iss/engines/stock/markets/shares/securities.json?iss.meta=off&iss.only=securities,marketdata&securities.columns=SECID,SHORTNAME,ISIN,LISTLEVEL,PREVPRICE&marketdata.columns=SECID,LAST,CHANGE,VALTODAY,LCURRENTPRICE&limit=" + pageSize + "&start=" + start;
             HttpURLConnection connection = null;
             JSONObject page;
             try {
@@ -437,7 +442,7 @@ public class MainActivity extends Activity {
             int mi=column(mCols,"SECID"), pi=column(mCols,"LAST"), ci=column(mCols,"CHANGE");
             if(ti<0||ni<0||mi<0||pi<0||ci<0) throw new IOException("MOEX вернула неполный набор колонок SECID/SHORTNAME/LAST/CHANGE");
             HashMap<String,JSONArray> prices=new HashMap<>();
-            for(int i=0;i<mData.length();i++){ JSONArray r=mData.optJSONArray(i); if(r!=null) prices.put(r.optString(mi),r); }
+            for(int i=0;i<mData.length();i++){ JSONArray r=mData.optJSONArray(i); if(r!=null){String key=r.optString(mi);JSONArray old=prices.get(key);int vi=column(mCols,"VALTODAY");if(old==null||(r.optDouble(pi,0)>0&&(old.optDouble(pi,0)<=0||(vi>=0&&r.optDouble(vi,0)>old.optDouble(vi,0)))))prices.put(key,r);} }
             ArrayList<Stock> parsed=new ArrayList<>();
             for(int i=0;i<sData.length();i++){
                 JSONArray r=sData.optJSONArray(i); if(r==null)continue;
@@ -446,7 +451,11 @@ public class MainActivity extends Activity {
                 JSONArray q=prices.get(ticker); Object p=q==null?null:q.opt(pi), ch=q==null?null:q.opt(ci);
                 double pct = Double.NaN;
                 try { if(p!=null && p!=JSONObject.NULL && ch!=null && ch!=JSONObject.NULL) { double last=Double.parseDouble(p.toString()), delta=Double.parseDouble(ch.toString()); double prev=last-delta; if(prev>0) pct=(delta/prev)*100.0; } } catch(Exception ignored) {}
-                parsed.add(new Stock(ticker,name,number(p),number(ch),pct));
+                String source="LAST";
+                if(p==null||p==JSONObject.NULL||q.optDouble(pi,0)<=0){int li=column(mCols,"LCURRENTPRICE"),prev=column(sCols,"PREVPRICE");p=q!=null&&li>=0&&q.optDouble(li,0)>0?q.opt(li):null;source="LCURRENTPRICE";if(p==null){p=prev>=0?r.opt(prev):null;source="PREVPRICE";}pct=Double.NaN;ch=null;}
+                Stock item=new Stock(ticker,name,number(p),number(ch),pct);item.source=source;
+                Stock old=null;for(Stock existing:parsed)if(existing.ticker.equals(ticker)){old=existing;break;}
+                if(old==null)parsed.add(item);else if("—".equals(old.price)||("LAST".equals(source)&&!"LAST".equals(old.source))){parsed.remove(old);parsed.add(item);}
             }
             if(parsed.isEmpty()) throw new IOException("MOEX вернула пустой список инструментов. Проверьте доступность ISS и параметры запроса.");
             parsed.sort((a,b)->a.ticker.compareTo(b.ticker));
@@ -541,11 +550,11 @@ public class MainActivity extends Activity {
     private void loadPlans() {
         try {
             JSONArray a=new JSONArray(prefs.getString("candidates","[]"));
-            for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Candidate c=new Candidate(o.getString("ticker"),o.optDouble("entry"),o.optDouble("stop"),o.optDouble("target"),o.optString("period","Среднесрочный"));if(c.entry>0&&(c.stop<=0||c.stop>=c.entry))c.stop=c.entry*0.92;if(c.entry>0&&(c.target<=c.entry))c.target=c.entry*1.16;c.score=o.optInt("score",0);c.recommendation=o.optString("recommendation","Не оценено");candidates.add(c);}
+            for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Candidate c=new Candidate(o.getString("ticker"),o.optDouble("entry"),o.optDouble("stop"),o.optDouble("target"),o.optString("period","Среднесрочный"));c.score=o.optInt("score",0);c.recommendation=o.optString("recommendation","Не оценено");candidates.add(c);}
         } catch(Exception ignored) {}
         try {
             JSONArray a=new JSONArray(prefs.getString("holdings","[]"));
-            for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Holding x=new Holding(o.getString("ticker"),o.optDouble("quantity"),o.optDouble("buy"),o.optDouble("stop"),o.optDouble("target"));if(x.buy>0&&(x.stop<=0||x.stop>=x.buy))x.stop=x.buy*0.92;if(x.buy>0&&(x.target<=x.buy))x.target=x.buy*1.16;holdings.add(x);}
+            for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);Holding x=new Holding(o.getString("ticker"),o.optDouble("quantity"),o.optDouble("buy"),o.optDouble("stop"),o.optDouble("target"));holdings.add(x);}
         } catch(Exception ignored) {}
         // Сохраняем нормализованные уровни старых записей.
         savePlans();
@@ -570,11 +579,11 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(existing==null?"Новый кандидат":"Изменить план входа").setView(box)
           .setPositiveButton("Сохранить",(d,w)->{
             String t=ticker.getText().toString().trim().toUpperCase(Locale.ROOT);
-            double e=val(entry);if(e<=0)e=current(t);
-            if(t.isEmpty()||Double.isNaN(e)||e<=0){Toast.makeText(this,"Укажите тикер и доступную цену входа",Toast.LENGTH_LONG).show();return;}
+            double e=val(entry);
+            if(t.isEmpty()){Toast.makeText(this,"Укажите тикер",Toast.LENGTH_LONG).show();return;}
             Candidate c=new Candidate(t,e,val(stop),val(target),period.getSelectedItem().toString());
-            if(c.stop<=0)c.stop=e*0.92;if(c.target<=0)c.target=e*1.16;
-            if(c.stop>=e||c.target<=e){Toast.makeText(this,"Стоп должен быть ниже входа, а цель — выше входа",Toast.LENGTH_LONG).show();return;}
+            
+            if(e>0&&((c.stop>0&&c.stop>=e)||(c.target>0&&c.target<=e))){Toast.makeText(this,"Стоп должен быть ниже входа, а цель — выше входа",Toast.LENGTH_LONG).show();return;}
             if(existing!=null)candidates.remove(existing);candidates.add(c);savePlans();renderPlans();
           }).setNegativeButton("Отмена",null).show();
     }
@@ -590,8 +599,8 @@ public class MainActivity extends Activity {
             String t=ticker.getText().toString().trim().toUpperCase(Locale.ROOT);
             if(t.isEmpty()||val(qty)<=0||val(buy)<=0){Toast.makeText(this,"Укажите тикер, количество и цену покупки",Toast.LENGTH_LONG).show();return;}
             double b=val(buy),sl=val(stop),tp=val(target);
-            if(sl<=0)sl=b*0.92;if(tp<=0)tp=b*1.16;
-            if(sl>=b||tp<=b){Toast.makeText(this,"Стоп должен быть ниже цены покупки, а цель — выше неё",Toast.LENGTH_LONG).show();return;}
+            
+            if((sl>0&&sl>=b)||(tp>0&&tp<=b)){Toast.makeText(this,"Стоп должен быть ниже цены покупки, а цель — выше неё",Toast.LENGTH_LONG).show();return;}
             Holding h=new Holding(t,val(qty),b,sl,tp);
             if(existing!=null)holdings.remove(existing);holdings.add(h);savePlans();renderPlans();
           }).setNegativeButton("Отмена",null).show();
@@ -632,12 +641,14 @@ public class MainActivity extends Activity {
             card.addView(text(h.ticker+" • "+h.quantity+" шт.",16,true));
             card.addView(text("Покупка: "+number(h.buy)+" ₽ • Сейчас: "+currentText,13,false));
             card.addView(text("Стоимость покупки: "+number(cost)+" ₽ • Результат: "+pnl,13,false));
-            if(h.stop<=0)h.stop=h.buy*0.92;if(h.target<=0)h.target=h.buy*1.16;
+            
             card.addView(text("Стоп-цена: "+number(h.stop)+" ₽ • Цель: "+number(h.target)+" ₽",13,true));
             double riskPct=h.buy>0?(h.buy-h.stop)/h.buy*100.0:0;
             double riskMoney=Math.max(0,h.buy-h.stop)*h.quantity;
-            card.addView(text("Риск до стопа: "+number(riskMoney)+" ₽ ("+fmt(riskPct)+"% от цены покупки). Уровни по умолчанию — −8% / +16%; замените их после технической оценки.",11,false));
-            card.addView(text("Контроль: "+signal,14,true));
+            card.addView(text("Риск до стопа: "+number(riskMoney)+" ₽ ("+fmt(riskPct)+"% от цены покупки). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
+            card.addView(text("Контроль ручных уровней: "+signal,14,true));
+            for(Stock st:stocks)if(st.ticker.equals(h.ticker)){card.addView(text("Источник цены: "+st.source+"; время получения каталога: "+new java.util.Date(prefs.getLong("updated",0)),12,false));break;}
+            Button forecastButton=new Button(this);forecastButton.setText("Прогноз и рекомендации");card.addView(forecastButton);forecastButton.setOnClickListener(v->analyzeCandidate(new Candidate(h.ticker,h.buy,h.stop,h.target,"Краткосрочный")));
             LinearLayout buttons=new LinearLayout(this);Button edit=new Button(this);edit.setText("Изменить");Button del=new Button(this);del.setText("Удалить");buttons.addView(edit);buttons.addView(del);card.addView(buttons);
             edit.setOnClickListener(v->holdingDialog(h));del.setOnClickListener(v->{holdings.remove(h);savePlans();renderPlans();});
         }
@@ -802,7 +813,7 @@ public class MainActivity extends Activity {
         status.setText("Загружаю дневную, часовую и 10-минутную историю "+stock.ticker+"…");
         io.execute(() -> {
             try {
-                ArrayList<Candle> daily=fetchCandles(stock,24,420);
+                ArrayList<Candle> daily=fetchCandles(stock,24,3650);
                 ArrayList<Candle> hourly=null,tenMinute=null;
                 String hourlyError="",tenError="";
                 try{hourly=fetchCandles(stock,60,120);}catch(Exception e){hourlyError=e.getMessage();}
@@ -826,6 +837,37 @@ public class MainActivity extends Activity {
             } catch(Exception e){runOnUiThread(()->{status.setText("Не удалось получить историю "+stock.ticker);new AlertDialog.Builder(this).setTitle("Анализ недоступен").setMessage(e.getMessage()+"\nПроверьте доступ к MOEX и повторите попытку.").setPositiveButton("OK",null).show();});}
         });
     }
+    private void scanProspects(Button button) {
+        button.setEnabled(false);scanResults.removeAllViews();
+        TextView progress=text("Проверяю ликвидные инструменты…",14,false);scanResults.addView(progress);
+        ArrayList<Stock> pool=new ArrayList<>(stocks);
+        pool.removeIf(st->!"LAST".equals(st.source)||Double.isNaN(st.changePct));
+        pool.sort((a,b)->Double.compare(Math.abs(a.changePct),Math.abs(b.changePct)));
+        io.execute(()->{
+            int checked=0,errors=0,found=0;
+            for(Stock st:pool){
+                if(checked>=30||isFinishing())break;
+                checked++;
+                try{
+                    Forecast f=forecast(fetchCandles(st,24,1825),5);
+                    if(f.usable&&f.positive){
+                        found++;
+                        runOnUiThread(()->{
+                            Button add=new Button(this);add.setAllCaps(false);add.setText(st.ticker+" • прогноз "+fmt(f.base)+" ₽ • добавить");
+                            scanResults.addView(add);add.setOnClickListener(v->{
+                                for(Candidate c:candidates)if(c.ticker.equals(st.ticker)){add.setEnabled(false);return;}
+                                Candidate c=new Candidate(st.ticker,0,0,0,"Краткосрочный");c.recommendation="Рассмотреть вход после подтверждения";candidates.add(c);savePlans();renderPlans();add.setEnabled(false);
+                            });
+                        });
+                    }
+                }catch(Exception e){errors++;}
+                final String message="Проверено "+checked+" / "+Math.min(30,pool.size())+"; идей "+found+"; ошибок "+errors;
+                runOnUiThread(()->progress.setText(message));
+            }
+            runOnUiThread(()->button.setEnabled(true));
+        });
+    }
+
     private void analyzeCandidate(Candidate c) {
         Stock stock=null;for(Stock x:stocks)if(x.ticker.equalsIgnoreCase(c.ticker)){stock=x;break;}
         if(stock==null){new AlertDialog.Builder(this).setMessage("Нет актуальной котировки "+c.ticker+". Обновите котировки MOEX.").setPositiveButton("OK",null).show();return;}
@@ -833,7 +875,7 @@ public class MainActivity extends Activity {
         io.execute(()->{
             try{
                 int interval=c.period.startsWith("Кратко")?10:(c.period.startsWith("Средне")?60:24);
-                int days=c.period.startsWith("Кратко")?30:(c.period.startsWith("Средне")?120:420);
+                int days=c.period.startsWith("Кратко")?30:(c.period.startsWith("Средне")?120:3650);
                 ArrayList<Candle>a=fetchCandles(selected,interval,days);
                 if(a.size()<55)throw new IOException("Недостаточно истории для выбранного периода: "+a.size()+" свечей.");
                 int n=a.size();double p=a.get(n-1).close,s20=sma(a,n,20),s50=sma(a,n,50),r=rsi(a,14);
@@ -841,7 +883,7 @@ public class MainActivity extends Activity {
                 int score=timeframePoints(a);
                 if(c.period.startsWith("Долго")){score=0;if(p>s20)score+=2;if(s20>s50)score+=2;if(n>=200&&p>sma(a,n,200))score+=2;if(r>75)score-=2;if(r<50)score--;}
                 score=Math.max(-6,Math.min(6,score));
-                ArrayList<Candle> daily=interval==24?a:fetchCandles(selected,24,420);
+                ArrayList<Candle> daily=interval==24?a:fetchCandles(selected,24,3650);
                 int horizon=interval==10?5:interval==60?60:252;
                 Forecast prediction=forecast(daily,horizon);
                 c.score=score;
@@ -1110,8 +1152,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 45', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.25"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 46', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.26"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
