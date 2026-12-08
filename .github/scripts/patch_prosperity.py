@@ -838,14 +838,13 @@ public class MainActivity extends Activity {
                 int score=timeframePoints(a);
                 if(c.period.startsWith("Долго")){score=0;if(p>s20)score+=2;if(s20>s50)score+=2;if(n>=200&&p>sma(a,n,200))score+=2;if(r>75)score-=2;if(r<50)score--;}
                 score=Math.max(-6,Math.min(6,score));
-                double entry=p,stop=Math.max(0,p-1.5*atr),target=p+3.0*atr;
-                double risk=entry-stop,reward=target-entry,rr=risk>0?reward/risk:0;
-                String rec=(score>=4&&p>s50&&r<75&&rr>=1.5)?"ПОКУПАТЬ ПОСЛЕ ПОДТВЕРЖДЕНИЯ":(score>=1&&r<80)?"ЖДАТЬ ОТКАТА / ПОДТВЕРЖДЕНИЯ":"НЕ ПОКУПАТЬ — СЛАБЫЙ ТРЕНД ИЛИ ПОВЫШЕННЫЙ РИСК";
-                c.entry=entry;c.stop=stop;c.target=target;c.score=score;c.recommendation=rec;savePlans();
-                String report="Период: "+c.period+"\nСвечей: "+n+"; данные: "+a.get(0).date+" — "+a.get(n-1).date+
-                    "\nТекущая цена: "+fmt(p)+" ₽\nSMA20: "+fmt(s20)+" ₽; SMA50: "+fmt(s50)+" ₽; RSI14: "+fmt(r)+
-                    "\nОценка тренда: "+score+"/6\nРиск/потенциал: 1:"+fmt(rr)+"\nРекомендация: "+rec+"\n\nПлан: вход около "+fmt(entry)+" ₽; стоп "+fmt(stop)+" ₽; цель "+fmt(target)+" ₽."+
-                    "\nУровни рассчитаны по ATR выбранного интервала. Долгосрочный режим использует дневные свечи как приближение, недельная агрегация ещё не реализована. Это сценарная оценка, не гарантия результата.";
+                ArrayList<Candle> daily=interval==24?a:fetchCandles(selected,24,420);
+                int horizon=interval==10?5:interval==60?60:252;
+                Forecast prediction=forecast(daily,horizon);
+                c.score=score;
+                c.recommendation=!prediction.usable?"ЖДАТЬ — прогноз не подтверждён":prediction.positive?"РАССМОТРЕТЬ ВХОД ПОСЛЕ ПОДТВЕРЖДЕНИЯ":prediction.negative?"НЕ ВХОДИТЬ / ПЕРЕСМОТРЕТЬ РИСК":"НАБЛЮДАТЬ";
+                savePlans();
+                String report="Период: "+c.period+"\nОценка тренда: "+score+"/6\n"+forecastReport(daily,horizon)+"\nРанее сохранённые уровни не изменены автоматически.";
                 runOnUiThread(()->{renderPlans();status.setText("Оценка кандидата "+c.ticker+" завершена.");new AlertDialog.Builder(this).setTitle("Рекомендация: "+c.ticker).setMessage(report).setPositiveButton("Понятно",null).show();});
             }catch(Exception e){runOnUiThread(()->{status.setText("Не удалось оценить "+c.ticker);new AlertDialog.Builder(this).setTitle("Анализ недоступен").setMessage(e.getMessage()).setPositiveButton("OK",null).show();});}
         });
@@ -881,6 +880,72 @@ public class MainActivity extends Activity {
         if(p<s20)v-=2; if(s20<s50)v-=2; if(mom<0)v--; if(r>75)v-=2;
         return Math.max(-6,Math.min(6,v));
     }
+
+    private static class Forecast {
+        double base, low, high, support, resistance, error, benchmark, turnover;
+        int samples, tests, horizon;
+        boolean usable, positive, negative;
+        String reason;
+    }
+    // Historical analogues: all training outcomes must end before the prediction date.
+    private double[] features(ArrayList<Candle> a,int i) {
+        double p=a.get(i).close, sum=0, sq=0;
+        for(int j=i-19;j<=i;j++){double r=Math.log(a.get(j).close/a.get(j-1).close);sum+=r;sq+=r*r;}
+        double vol=Math.sqrt(Math.max(1e-8,sq/20-Math.pow(sum/20,2)));
+        return new double[]{Math.log(p/a.get(i-5).close)/(vol*Math.sqrt(5)),Math.log(p/a.get(i-20).close)/(vol*Math.sqrt(20)),Math.log(p/sma(a,i+1,50))/(vol*Math.sqrt(50)),Math.log(vol)};
+    }
+    private double[] analogues(ArrayList<Candle> a,int at,int h) {
+        double[] current=features(a,at);
+        TreeMap<Double,Double> nearest=new TreeMap<>();
+        for(int i=49;i+h<=at;i+=Math.max(1,h)){
+            double[] x=features(a,i);double d=0;
+            for(int j=0;j<x.length;j++)d+=Math.pow(x[j]-current[j],2);
+            nearest.put(d+i*1e-12,Math.log(a.get(i+h).close/a.get(i).close));
+        }
+        int count=Math.min(30,nearest.size());if(count<12)return null;
+        double[] values=new double[count];int k=0;
+        for(double v:nearest.values()){values[k++]=v;if(k==count)break;}
+        Arrays.sort(values);
+        return new double[]{values[count/2],values[(int)((count-1)*0.1)],values[(int)((count-1)*0.9)],count};
+    }
+    private Forecast forecast(ArrayList<Candle> a,int h) {
+        Forecast f=new Forecast();f.horizon=h;f.reason="Недостаточно независимых исторических наблюдений";
+        int n=a.size();if(n<200)return f;
+        int at=n-1;double p=a.get(at).close;
+        double[] q=analogues(a,at,h);if(q==null)return f;
+        f.samples=(int)q[3];f.base=p*Math.exp(q[0]);f.low=p*Math.exp(q[1]);f.high=p*Math.exp(q[2]);
+        f.support=Double.POSITIVE_INFINITY;f.resistance=0;
+        for(int i=n-21;i<n-1;i++){f.support=Math.min(f.support,a.get(i).low);f.resistance=Math.max(f.resistance,a.get(i).high);f.turnover+=a.get(i).close*a.get(i).volume/20;}
+        double err=0,bench=0;
+        for(int i=99;i+h<at;i+=h){double[] old=analogues(a,i,h);if(old==null)continue;double actual=Math.log(a.get(i+h).close/a.get(i).close);err+=Math.abs(actual-old[0]);bench+=Math.abs(actual);f.tests++;}
+        f.error=f.tests==0?Double.NaN:err/f.tests;f.benchmark=f.tests==0?Double.NaN:bench/f.tests;
+        f.reason="Модель не доказала преимущество над прогнозом неизменной цены";
+        if(f.tests<12||!(f.error<f.benchmark))return f;
+        try {
+            java.time.LocalDate last=java.time.LocalDate.parse(a.get(at).date.substring(0,10));
+            long age=java.time.temporal.ChronoUnit.DAYS.between(last,java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")));
+            if(age<0||age>7){f.reason="История устарела";return f;}
+        }catch(Exception e){f.reason="Дата свечи не проверена";return f;}
+        if(f.turnover<1000000){f.reason="Низкий оценочный оборот; требуется проверка ликвидности";return f;}
+        f.usable=true;f.reason="Предварительная историческая проверка пройдена";
+        f.positive=q[0]>f.error&&p>sma(a,n,50)&&f.high>p&&f.base-p>Math.max(0,p-f.low);
+        f.negative=q[0]<-f.error&&p<sma(a,n,50);
+        return f;
+    }
+    private String forecastReport(ArrayList<Candle> a,int h) {
+        Forecast f=forecast(a,h);
+        StringBuilder b=new StringBuilder("\nПРОГНОЗ: "+h+" торговых сессий\n");
+        b.append(f.reason).append(".\n");
+        if(f.samples==0)return b.append("Действие: ждать данных.\n").toString();
+        b.append("Негативный / базовый / позитивный ориентир: ").append(fmt(f.low)).append(" / ").append(fmt(f.base)).append(" / ").append(fmt(f.high)).append(" ₽\n");
+        b.append("Аналогов: ").append(f.samples).append("; исторических проверок: ").append(f.tests).append("; ошибка модели / неизменной цены: ").append(fmt(f.error*100)).append(" / ").append(fmt(f.benchmark*100)).append("% (лог-доходность).\n");
+        b.append("Это эмпирические квантили, не гарантии и не калиброванные вероятности.\n");
+        if(!f.usable)return b.append("Действие: ждать; торговый сигнал заблокирован.\n").toString();
+        b.append(f.positive?"Вне позиции: рассмотреть вход после подтверждения пробоя и объёма. В позиции: удерживать при сохранении сценария.":f.negative?"Вне позиции: не входить. В позиции: пересмотреть риск и рассмотреть сокращение.":"Вне позиции: ждать. В позиции: наблюдать и пересматривать прогноз.").append("\n");
+        b.append("Уровни наблюдения: поддержка ").append(fmt(f.support)).append("; сопротивление ").append(fmt(f.resistance)).append(" ₽. Пересмотр при закрытии ниже поддержки, ухудшении прогноза или новых событиях. Проверить спред, отчётность, комиссии и риск портфеля вручную.\n");
+        return b.toString();
+    }
+
     private String buildAnalysis(Stock st,ArrayList<Candle> a,ArrayList<Candle> hourly,ArrayList<Candle> tenMinute) {
         if(a.size()<200)return "Для полного анализа нужно не менее 200 дневных свечей. Получено: "+a.size()+".";
         int n=a.size();double p=a.get(n-1).close,s20=sma(a,n,20),s50=sma(a,n,50),s200=sma(a,n,200),r=rsi(a,14);
@@ -920,9 +985,7 @@ public class MainActivity extends Activity {
         b.append("Оценка дневного тренда: ").append(fmt(dNorm)).append("/100; часового: ").append(hp==-99?"нет данных":fmt(hNorm)+"/100").append("; 10-минутного: ").append(mp==-99?"нет данных":fmt(mNorm)+"/100").append(".\n");
         if(avgVol>0)b.append("Объём последней сессии / средний: ").append(fmt(lastVol)).append(" / ").append(fmt(avgVol)).append("\n");
         b.append("\nПОДТВЕРЖДЕНИЯ\n");for(String x:pros)b.append("＋ ").append(x).append("\n");for(String x:cons)b.append("− ").append(x).append("\n");
-        b.append("\nПЛАН (ориентир, не приказ)\nЗона входа: ").append(fmt(entry)).append(" ₽; стоп: ").append(fmt(stop)).append(" ₽; цель: ").append(fmt(target)).append(" ₽\n");
-        b.append("Риск: ").append(fmt(riskPct)).append("%; потенциал: ").append(fmt(rewardPct)).append("%; R/R 1:2.\n");
-        b.append("Сценарий отменяется, если дневная цена закрытия ниже поддержки или MACD/тренд ухудшаются. Перед сделкой проверить ликвидность, спред, новости и размер позиции.");
+        for(int horizon:new int[]{5,20,60,120,252}) b.append(forecastReport(a,horizon));
         b.append("\n\nДанные MOEX ISS: ").append(a.get(0).date).append(" — ").append(a.get(n-1).date).append(". Часовой свечей: ").append(hourly==null?0:hourly.size()).append("; 10-минутных: ").append(tenMinute==null?0:tenMinute.size()).append(". Издержки и налоги не включены.");
         return b.toString();
     }
@@ -1046,8 +1109,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 44', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.24"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 45', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.14.25"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
