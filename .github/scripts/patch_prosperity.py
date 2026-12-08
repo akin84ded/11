@@ -162,7 +162,7 @@ public class MainActivity extends Activity {
         root.addView(update);
         status = text("Котировки загружаются…", 13, false); root.addView(status);
         root.addView(text("Загрузка исторических данных", 19, true));
-        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 24 инструментов за цикл (ограничение по времени), история до 10 лет. Работает при подключении к сети.", 12, false));
+        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 24 инструментов за цикл (ограничение по времени), история до 10 лет; для накопленной базы — обновление с перекрытием 30 дней. Работает при подключении к сети.", 12, false));
         backfillStatus = text("Состояние загрузки будет показано после обновления.", 13, false);
         root.addView(backfillStatus);
         Button refreshBackfill = new Button(this); refreshBackfill.setText("Обновить состояние загрузки");
@@ -404,7 +404,7 @@ public class MainActivity extends Activity {
             JSONArray secRows = sec.getJSONArray("data");
             JSONArray mdRows = md.getJSONArray("data");
             if(secRows.length()==0)break;
-            if(!pageSignatures.add(secRows.toString()))break;
+            if(!pageSignatures.add(secRows.toString())){android.util.Log.w("Analitika","Повтор каталога; полнота не подтверждена");break;}
             if (securityColumns == null) securityColumns = sec.getJSONArray("columns");
             if (marketColumns == null) marketColumns = md.getJSONArray("columns");
             for (int i = 0; i < secRows.length(); i++) allSecurities.put(secRows.get(i));
@@ -435,7 +435,7 @@ public class MainActivity extends Activity {
                 try { catalogDb.upsertSecurities(securityBlock.getJSONArray("columns"), securityBlock.getJSONArray("data")); catalogDb.upsertSecurityLiquidity(result.getJSONObject("marketdata").getJSONArray("columns"), result.getJSONObject("marketdata").getJSONArray("data")); }
                 finally { catalogDb.close(); }
 
-                runOnUiThread(() -> { try { parseQuotes(result); prefs.edit().putString(CACHE,result.toString()).putLong("updated",System.currentTimeMillis()).apply(); render(search.getText().toString()); status.setText("Котировки MOEX обновлены: "+stocks.size()+" инструментов. Кэш сохранён на устройстве."); } catch(Exception parseError) { status.setText("MOEX ответила, но котировки не удалось обработать. Старые данные не заменены. ("+parseError.getMessage()+")"); new AlertDialog.Builder(this).setTitle("Ошибка данных MOEX").setMessage(parseError.getMessage()).setPositiveButton("OK",null).show(); } });
+                runOnUiThread(() -> { try { parseQuotes(result); prefs.edit().putString(CACHE,result.toString()).putLong("updated",System.currentTimeMillis()).apply(); render(search.getText().toString()); status.setText("Получены котировки MOEX: "+stocks.size()+" инструментов. Полнота каталога не подтверждена. Кэш сохранён."); } catch(Exception parseError) { status.setText("MOEX ответила, но котировки не удалось обработать. Старые данные не заменены. ("+parseError.getMessage()+")"); new AlertDialog.Builder(this).setTitle("Ошибка данных MOEX").setMessage(parseError.getMessage()).setPositiveButton("OK",null).show(); } });
             } catch(Exception ex) {
                 runOnUiThread(() -> status.setText("Не удалось обновить каталог MOEX. Сохранённые данные не удалены. ("+ex.getMessage()+")"));
             } finally { if(c!=null)c.disconnect(); }
@@ -1295,8 +1295,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 55', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.1"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 56', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.16.2"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1471,7 +1471,10 @@ public class CandleBackfillWorker extends Worker {
                 } catch (Exception ignored) { tickers.clear(); }
             }
             if (!reuseQueue) {
-                tickers = new ProsperityDatabase(context).getSecurityTickers();
+                ProsperityDatabase catalog=new ProsperityDatabase(context);
+                try{tickers=catalog.getSecurityTickers();}finally{catalog.close();}
+                java.util.Set<String> failed=progress.getStringSet("candle_backfill_failed",java.util.Collections.emptySet());
+                tickers.sort((a,b)->Boolean.compare(failed.contains(b),failed.contains(a)));
                 if (tickers.isEmpty()) return Result.retry();
                 JSONArray snapshot = new JSONArray();
                 for (String value : tickers) snapshot.put(value);
@@ -1503,6 +1506,9 @@ public class CandleBackfillWorker extends Worker {
                         }
                     }
                 }
+                java.util.HashSet<String> failedNow=new java.util.HashSet<>(progress.getStringSet("candle_backfill_failed",java.util.Collections.emptySet()));
+                if(tickerError==null)failedNow.remove(ticker);else failedNow.add(ticker);
+                progress.edit().putStringSet("candle_backfill_failed",failedNow).apply();
                 if (tickerError == null) {
                     progress.edit().putLong("candle_backfill_last_success", System.currentTimeMillis()).apply();
                     progress.edit().remove("candle_backfill_last_error")
@@ -1548,7 +1554,15 @@ public class CandleBackfillWorker extends Worker {
         Calendar calendar = Calendar.getInstance();
         calendar.add(Calendar.DAY_OF_YEAR, -3650);
         String from = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.getTime());
+        ProsperityDatabase existing=new ProsperityDatabase(context);
+        try(android.database.Cursor c=existing.getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(begin) FROM candles WHERE ticker=? AND interval=24",new String[]{ticker})){
+            if(c.moveToFirst()&&c.getInt(0)>=300&&!c.isNull(1)){
+                java.time.LocalDate last=java.time.LocalDate.parse(c.getString(1).substring(0,10));
+                String overlap=last.minusDays(30).toString();if(overlap.compareTo(from)>0)from=overlap;
+            }
+        }finally{existing.close();}
         TreeMap<String, JSONArray> candles = new TreeMap<>();
+        java.util.HashSet<String> pageKeys=new java.util.HashSet<>();
         int received = 0, rejected = 0;
         int start=0;
         for (int page = 0; page < MAX_PAGES; page++) {
@@ -1564,6 +1578,7 @@ public class CandleBackfillWorker extends Worker {
                 ci = index(columns, "close"), vi = index(columns, "volume");
             if (bi < 0 || oi < 0 || hi < 0 || li < 0 || ci < 0 || vi < 0)
                 throw new IOException("MOEX candle columns missing for " + ticker);
+            if(rows.length()>0&&!pageKeys.add(rows.toString()))throw new IOException("Повтор страницы истории "+ticker);
             received += rows.length();
             for (int i = 0; i < rows.length(); i++) {
                 JSONArray row = rows.optJSONArray(i);
@@ -1586,7 +1601,7 @@ public class CandleBackfillWorker extends Worker {
         for (JSONArray row : candles.values()) valid.put(row);
         int duplicates = Math.max(0, received - rejected - valid.length());
         ProsperityDatabase db = new ProsperityDatabase(context);
-        db.upsertCandles(ticker, 24, valid, received, rejected, duplicates);
+        try{if(valid.length()==0)throw new IOException("Нет валидных дневных свечей: "+ticker);db.upsertCandles(ticker, 24, valid, received, rejected, duplicates);}finally{db.close();}
     }
 
     private JSONObject getJson(String url) throws Exception {
