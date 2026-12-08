@@ -864,11 +864,40 @@ public class MainActivity extends Activity {
         ProsperityDatabase db=new ProsperityDatabase(this);
         try{
             android.content.ContentValues v=new android.content.ContentValues();
-            v.put("ticker",ticker);v.put("model","3.15.2");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
+            v.put("ticker",ticker);v.put("model","3.15.3");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
             v.put("reference",f.reference);v.put("low",f.low);v.put("base",f.base);v.put("high",f.high);v.put("decision",f.positive?"WATCH_ENTRY":f.negative?"REVIEW_RISK":"WAIT");v.put("tests",f.tests);v.put("error",f.error);
             db.getWritableDatabase().insertWithOnConflict("forecast_log",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
         }finally{db.close();}
     }
+    private static class MarketContext {
+        int count, rising, falling; double median20, median60; String regime="Недостаточно данных";
+    }
+    private double trailingReturn(ArrayList<Candle> a,int h){
+        int n=a.size();return n>h?a.get(n-1).close/a.get(n-1-h).close-1:Double.NaN;
+    }
+    private boolean freshDaily(ArrayList<Candle> a){
+        if(a.size()<61)return false;
+        try{
+            java.time.LocalDate d=java.time.LocalDate.parse(a.get(a.size()-1).date.substring(0,10));
+            long age=java.time.temporal.ChronoUnit.DAYS.between(d,java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")));
+            return age>=0&&age<=7;
+        }catch(Exception e){return false;}
+    }
+    private MarketContext marketContext(ArrayList<Stock> pool){
+        MarketContext m=new MarketContext();ArrayList<Double> r20=new ArrayList<>(),r60=new ArrayList<>();HashSet<String> seen=new HashSet<>();
+        for(Stock st:pool){
+            if(!seen.add(st.ticker))continue;
+            ArrayList<Candle> a=localDaily(st.ticker);if(!freshDaily(a))continue;
+            double x=trailingReturn(a,20),y=trailingReturn(a,60);
+            if(!Double.isFinite(x)||!Double.isFinite(y))continue;
+            r20.add(x);r60.add(y);if(x>0)m.rising++;else if(x<0)m.falling++;
+        }
+        m.count=r20.size();if(m.count<30||m.count<seen.size()/2.0)return m;
+        Collections.sort(r20);Collections.sort(r60);m.median20=r20.get(m.count/2);m.median60=r60.get(m.count/2);
+        m.regime=m.median20>0&&m.median60>0&&m.rising>m.count*0.6?"Рост":m.median20<0&&m.median60<0&&m.falling>m.count*0.6?"Снижение":"Смешанный";
+        return m;
+    }
+
     private void scanProspects(Button button) {
         button.setEnabled(false);scanResults.removeAllViews();
         TextView progress=text("Проверяю локальную историю рынка…",14,false);scanResults.addView(progress);
@@ -877,6 +906,8 @@ public class MainActivity extends Activity {
         io.execute(()->{
             int checked=0,errors=0,blocked=0;
             ArrayList<RankedIdea> ideas=new ArrayList<>();
+            MarketContext market;try{market=marketContext(pool);}catch(Exception e){market=new MarketContext();}
+            final String marketSummary="Режим выборки: "+market.regime+"; свежая история: "+market.count+"; медиана 20 сессий: "+("Недостаточно данных".equals(market.regime)?"—":fmt(market.median20*100)+"%");
             HashSet<String> seen=new HashSet<>();
             for(Stock st:pool){
                 if(isFinishing()||isDestroyed())break;
@@ -887,13 +918,14 @@ public class MainActivity extends Activity {
                     Forecast f=forecast(daily,5);
                     logForecast(st.ticker,daily,f);
                     if(!f.usable)blocked++;
-                    else if(f.positive)ideas.add(new RankedIdea(st,f));
+                    else if(f.positive&&!"Недостаточно данных".equals(market.regime)&&!"Снижение".equals(market.regime)&&trailingReturn(daily,20)>market.median20){RankedIdea idea=new RankedIdea(st,f);ideas.add(idea); }
                 }catch(Exception e){errors++;}
                 final String message="Проверено "+checked+"; идей "+ideas.size()+"; заблокировано "+blocked+"; ошибок "+errors;
                 runOnUiThread(()->progress.setText(message));
             }
             ideas.sort((x,y)->Double.compare(y.rank,x.rank));
             runOnUiThread(()->{
+                scanResults.addView(text(marketSummary,14,true));
                 for(RankedIdea idea:ideas){
                     Stock st=idea.stock;Forecast f=idea.forecast;
                     Button add=new Button(this);add.setAllCaps(false);
@@ -1216,8 +1248,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 49', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.2"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 50', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.3"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
