@@ -1155,7 +1155,7 @@ public class MainActivity extends Activity {
             String day;
             try{day=c.date.substring(0,10);java.time.LocalDate.parse(day);}catch(Exception e){return "Некорректная дата свечи";}
             if(day.compareTo(previous)<=0||!dates.add(day))return "Нарушена последовательность дневных свечей";
-            if(!Double.isFinite(c.close)||!Double.isFinite(c.high)||!Double.isFinite(c.low)||!Double.isFinite(c.volume)||c.low<=0||c.high<c.low||c.close<c.low||c.close>c.high||c.volume<0)return "Некорректные данные OHLCV";
+            if(!Double.isFinite(c.open)||c.open<c.low||c.open>c.high||!Double.isFinite(c.close)||!Double.isFinite(c.high)||!Double.isFinite(c.low)||!Double.isFinite(c.volume)||c.low<=0||c.high<c.low||c.close<c.low||c.close>c.high||c.volume<0)return "Некорректные данные OHLCV";
             previous=day;
         }
         ProsperityDatabase helper=new ProsperityDatabase(this);
