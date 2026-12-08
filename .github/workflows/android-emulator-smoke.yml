@@ -4,6 +4,7 @@ on:
     branches: [fix/backfill-calendar-3.14.23]
     paths:
       - '.github/scripts/patch_prosperity.py'
+      - '.github/workflows/android-emulator-smoke.yml'
   workflow_dispatch:
 permissions:
   actions: read
@@ -13,6 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v4
       - name: Wait for matching APK build
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -24,7 +26,12 @@ jobs:
               read -r id status conclusion <<< "$run"
               if [ "$status" = completed ]; then
                 test "$conclusion" = success
-                gh run download "$id" --repo "$GITHUB_REPOSITORY" --dir apk
+                gh run download "$id" --repo "$GITHUB_REPOSITORY" --name mos2-android-build-output --dir "$RUNNER_TEMP/analitika-apk"
+                find "$RUNNER_TEMP/analitika-apk" -type f -print
+                apk=$(find "$RUNNER_TEMP/analitika-apk" -type f -name '*.apk' -print -quit)
+                test -n "$apk"
+                cp "$apk" "$RUNNER_TEMP/analitika-test.apk"
+                echo "TEST_APK=$RUNNER_TEMP/analitika-test.apk" >> "$GITHUB_ENV"
                 exit 0
               fi
             fi
@@ -43,27 +50,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: |
-            set -e
-            mkdir -p reports
-            trap 'adb logcat -d > reports/logcat.txt || true' EXIT
-            APK=$(find apk -name '*.apk' -print -quit)
-            test -n "$APK"
-            adb install "$APK"
-            adb logcat -c
-            adb shell monkey -p ru.mos2.prosperity -c android.intent.category.LAUNCHER 1
-            sleep 30
-            adb shell pidof ru.mos2.prosperity
-            adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml reports/launch.xml
-            adb exec-out screencap -p > reports/launch.png
-            adb shell monkey -p ru.mos2.prosperity --throttle 300 -s 3171 100 > reports/monkey.txt || { adb logcat -d > reports/logcat.txt; exit 1; }
-            adb shell am force-stop ru.mos2.prosperity
-            adb shell monkey -p ru.mos2.prosperity -c android.intent.category.LAUNCHER 1
-            sleep 15
-            adb shell pidof ru.mos2.prosperity
-            adb logcat -d > reports/logcat.txt
-            if grep -E 'FATAL EXCEPTION|ANR in ru.mos2.prosperity' reports/logcat.txt; then exit 1; fi
+          script: bash "$GITHUB_WORKSPACE/.github/scripts/emulator-smoke.sh"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
