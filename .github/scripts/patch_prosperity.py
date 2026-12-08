@@ -147,6 +147,9 @@ public class MainActivity extends Activity {
         }
         shell.addView(navigation);
         root = panels[2];
+        Button qualityForecast=new Button(this);qualityForecast.setText("Проверить результаты прогнозов");root.addView(qualityForecast);
+        TextView forecastQuality=text("Оценка накопленных прогнозов",14,false);root.addView(forecastQuality);
+        qualityForecast.setOnClickListener(v->{qualityForecast.setEnabled(false);io.execute(()->{String report;try{report=evaluateForecasts();}catch(Exception e){report="Ошибка проверки: "+e.getClass().getSimpleName();}final String result=report;runOnUiThread(()->{forecastQuality.setText(result);qualityForecast.setEnabled(true);});});});
         root.addView(text("Акции • котировки MOEX • заметки без сервера", 14, false));
         LinearLayout bar = new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL);
         search = new AutoCompleteTextView(this); search.setSingleLine(true); search.setThreshold(1); search.setCompletionHint("Выберите инструмент по тикеру или названию"); search.setHint("Начните вводить тикер или название, например Сбербанк");
@@ -841,12 +844,27 @@ public class MainActivity extends Activity {
         Stock stock; Forecast forecast; double rank;
         RankedIdea(Stock s,Forecast f){stock=s;forecast=f;rank=(f.base/f.reference-1-0.003)/Math.max(0.01,1-f.low/f.reference);}
     }
+    private String evaluateForecasts(){
+        ProsperityDatabase helper=new ProsperityDatabase(this);
+        try{
+            android.database.sqlite.SQLiteDatabase db=helper.getWritableDatabase();
+            String today=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).toString();
+            db.execSQL("INSERT OR IGNORE INTO forecast_results(ticker,model,asof,horizon,actual_date,actual,evaluated_at) SELECT f.ticker,f.model,f.asof,f.horizon,c.begin,c.close,? FROM forecast_log f JOIN candles c ON c.ticker=f.ticker AND c.interval=24 AND c.begin>f.asof AND substr(c.begin,1,10)<? AND c.close>0 WHERE f.reference>0 AND (SELECT COUNT(*) FROM candles x WHERE x.ticker=f.ticker AND x.interval=24 AND x.begin>f.asof AND x.begin<=c.begin)=f.horizon AND NOT EXISTS(SELECT 1 FROM forecast_results r WHERE r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon)",new Object[]{System.currentTimeMillis(),today});
+            StringBuilder report=new StringBuilder("Фактические результаты (по сохранённым дневным свечам)\n");
+            try(android.database.Cursor c=db.rawQuery("SELECT f.model,f.horizon,COUNT(*),AVG(ABS(r.actual-f.base)/f.reference),AVG(ABS(r.actual-f.reference)/f.reference),AVG(CASE WHEN r.actual BETWEEN f.low AND f.high THEN 1.0 ELSE 0.0 END),AVG(CASE WHEN (r.actual-f.reference)*(f.base-f.reference)>0 THEN 1.0 ELSE 0.0 END) FROM forecast_log f JOIN forecast_results r ON r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon GROUP BY f.model,f.horizon",null)){
+                while(c.moveToNext())report.append(c.getString(0)).append(" / ").append(c.getInt(1)).append(" сессий: ").append(c.getInt(2)).append(" результатов; ошибка ").append(fmt(c.getDouble(3)*100)).append("%; базовая ошибка ").append(fmt(c.getDouble(4)*100)).append("%; диапазон ").append(fmt(c.getDouble(5)*100)).append("%; направление ").append(fmt(c.getDouble(6)*100)).append("%\n");
+            }
+            try(android.database.Cursor c=db.rawQuery("SELECT COUNT(*) FROM forecast_log f WHERE NOT EXISTS(SELECT 1 FROM forecast_results r WHERE r.ticker=f.ticker AND r.model=f.model AND r.asof=f.asof AND r.horizon=f.horizon)",null)){if(c.moveToFirst())report.append("Ожидают результата: ").append(c.getInt(0));}
+            return report.append("\nПропуски торговых дней и корпоративные корректировки пока не проверены. Метрики предварительные; не доходность стратегии.").toString();
+        }finally{helper.close();}
+    }
+
     private void logForecast(String ticker,ArrayList<Candle> daily,Forecast f){
         if(!f.usable||daily.isEmpty())return;
         ProsperityDatabase db=new ProsperityDatabase(this);
         try{
             android.content.ContentValues v=new android.content.ContentValues();
-            v.put("ticker",ticker);v.put("model","3.15.1");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
+            v.put("ticker",ticker);v.put("model","3.15.2");v.put("asof",daily.get(daily.size()-1).date);v.put("horizon",f.horizon);v.put("created_at",System.currentTimeMillis());
             v.put("reference",f.reference);v.put("low",f.low);v.put("base",f.base);v.put("high",f.high);v.put("decision",f.positive?"WATCH_ENTRY":f.negative?"REVIEW_RISK":"WAIT");v.put("tests",f.tests);v.put("error",f.error);
             db.getWritableDatabase().insertWithOnConflict("forecast_log",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
         }finally{db.close();}
@@ -1198,8 +1216,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 48', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.1"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 49', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.15.2"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1531,7 +1549,7 @@ import java.util.Set;
 
 public final class ProsperityDatabase extends SQLiteOpenHelper {
     private static final String DB_NAME = "analitika.db";
-    private static final int DB_VERSION = 5;
+    private static final int DB_VERSION = 6;
 
     public ProsperityDatabase(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
@@ -1548,6 +1566,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
     }
 
     private void createSchema(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS forecast_results (ticker TEXT NOT NULL, model TEXT NOT NULL, asof TEXT NOT NULL, horizon INTEGER NOT NULL, actual_date TEXT NOT NULL, actual REAL NOT NULL, evaluated_at INTEGER NOT NULL, PRIMARY KEY(ticker,model,asof,horizon))");
         db.execSQL("CREATE TABLE IF NOT EXISTS forecast_log (ticker TEXT NOT NULL, model TEXT NOT NULL, asof TEXT NOT NULL, horizon INTEGER NOT NULL, created_at INTEGER NOT NULL, reference REAL NOT NULL, low REAL NOT NULL, base REAL NOT NULL, high REAL NOT NULL, decision TEXT NOT NULL, tests INTEGER NOT NULL, error REAL NOT NULL, PRIMARY KEY(ticker,model,asof,horizon))");
         db.execSQL("CREATE TABLE IF NOT EXISTS legacy_preferences (" +
             "pref_key TEXT PRIMARY KEY NOT NULL, value_type TEXT NOT NULL, " +
