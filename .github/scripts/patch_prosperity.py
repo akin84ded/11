@@ -349,7 +349,15 @@ public class MainActivity extends Activity {
                 String calendarWarning = "";
                 try {
                     long lastCalendar=prefs.getLong("calendar_verified_at",0);
-                    if(System.currentTimeMillis()-lastCalendar>86400000L){
+                    boolean calendarPresent=false;
+                    try(android.database.Cursor coverage=db.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate),COUNT(*) FROM stock_calendar",null)){
+                        if(coverage.moveToFirst()&&!coverage.isNull(0)&&!coverage.isNull(1)){
+                            java.time.LocalDate first=java.time.LocalDate.parse(coverage.getString(0)),last=java.time.LocalDate.parse(coverage.getString(1));
+                            java.time.LocalDate today=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow"));
+                            calendarPresent=!first.isAfter(today.minusDays(3649))&&!last.isBefore(today)&&coverage.getLong(2)==java.time.temporal.ChronoUnit.DAYS.between(first,last)+1;
+                        }
+                    }
+                    if(!calendarPresent||lastCalendar>System.currentTimeMillis()||System.currentTimeMillis()-lastCalendar>86400000L){
                     JSONObject calendar = fetchStockCalendar();
                     int expected = calendar.getJSONArray("data").length();
                     int saved = db.replaceStockCalendar(calendar.getJSONArray("columns"), calendar.getJSONArray("data"));
@@ -1370,8 +1378,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 60', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.1"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 61', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.2"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
