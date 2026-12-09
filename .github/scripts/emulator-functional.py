@@ -1,0 +1,67 @@
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "ru.mos2.prosperity"
+REPORT = Path("reports")
+REPORT.mkdir(exist_ok=True)
+def adb(*args):
+    return subprocess.check_output(["adb", *args], timeout=60)
+def shell(*args):
+    return adb("shell", *args)
+def nodes():
+    shell("uiautomator", "dump", "/sdcard/functional.xml")
+    return ET.fromstring(adb("exec-out", "cat", "/sdcard/functional.xml")).iter("node")
+def find(value, prefix=False):
+    for _ in range(8):
+        for n in nodes():
+            t = n.get("text", "")
+            if (t.casefold().startswith(value.casefold()) if prefix else t.casefold() == value.casefold()):
+                return n
+        time.sleep(2)
+    raise AssertionError("Missing UI text: " + value)
+def tap(n):
+    x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
+    shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+    time.sleep(1)
+def click(t):
+    tap(find(t))
+def launch():
+    shell("monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
+    time.sleep(8)
+def record(name):
+    (REPORT/(name+".xml")).write_bytes(adb("exec-out","cat","/sdcard/functional.xml"))
+    (REPORT/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
+try:
+    shell("pm","clear",PACKAGE)
+    shell("svc","wifi","disable")
+    shell("svc","data","disable")
+    launch()
+    click("Перспективные")
+    find("Добавить кандидата")
+    click("Рынок")
+    find("Проверить результаты прогнозов")
+    click("Мой портфель")
+    click("Добавить акцию в портфель")
+    for hint,value in [("Тикер, например SBER","SBER"),("Количество акций (шт.)","2"),("Средняя цена покупки (₽)","100")]:
+        tap(find(hint))
+        shell("input","text",value)
+    shell("input","keyevent","4")
+    click("Сохранить")
+    find("SBER • 2",True)
+    find("Вложено: 200 ₽",True)
+    find("Общий риск не определён",True)
+    record("portfolio-offline")
+    shell("am","force-stop",PACKAGE)
+    launch()
+    click("Мой портфель")
+    find("SBER • 2",True)
+    find("Вложено: 200 ₽",True)
+    record("portfolio-restarted")
+    (REPORT/"functional-result.txt").write_text("PASS navigation, offline portfolio cost, unknown risk, restart persistence\n")
+finally:
+    (REPORT/"functional-logcat.txt").write_bytes(adb("logcat","-d"))
+    shell("svc","wifi","enable")
+    shell("svc","data","enable")
