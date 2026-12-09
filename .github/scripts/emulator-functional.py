@@ -31,6 +31,21 @@ def click(t):
 def launch():
     shell("monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
     time.sleep(8)
+    # Fresh installs and pm clear can trigger Android 13+ notification consent.
+    # Deny only the known system notification prompt on the test emulator.
+    for _ in range(5):
+        current = list(nodes())
+        if any(n.get("resource-id", "").endswith(":id/permission_message") and "notifications" in n.get("text", "").casefold() for n in current):
+            for n in current:
+                if n.get("package") in ("com.google.android.permissioncontroller", "com.android.permissioncontroller") and n.get("resource-id", "").endswith(":id/permission_deny_button"):
+                    tap(n)
+                    break
+            else:
+                raise AssertionError("Notification consent dialog has no deny button")
+        elif any(n.get("package") == PACKAGE for n in current):
+            return
+        time.sleep(2)
+    raise AssertionError("App UI not visible after launch")
 def record(name):
     (REPORT/(name+".xml")).write_bytes(adb("exec-out","cat","/sdcard/functional.xml"))
     (REPORT/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
@@ -61,6 +76,13 @@ try:
     find("Вложено: 200 ₽",True)
     record("portfolio-restarted")
     (REPORT/"functional-result.txt").write_text("PASS navigation, offline portfolio cost, unknown risk, restart persistence\n")
+except Exception:
+    try:
+        list(nodes())
+        record("functional-failure")
+    except Exception as diagnostic_error:
+        print("Could not capture failure UI:", diagnostic_error)
+    raise
 finally:
     (REPORT/"functional-logcat.txt").write_bytes(adb("logcat","-d"))
     shell("svc","wifi","enable")
