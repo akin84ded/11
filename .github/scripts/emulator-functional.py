@@ -54,7 +54,7 @@ def launch():
         current = list(nodes())
         if any(n.get("resource-id", "").endswith(":id/permission_message") and "notifications" in n.get("text", "").casefold() for n in current):
             for n in current:
-                if n.get("package") in ("com.google.android.permissioncontroller", "com.android.permissioncontroller") and n.get("resource-id", "").endswith(":id/permission_deny_button"):
+                if n.get("package") in ("com.google.android.permissioncontroller", "com.android.permissioncontroller") and n.get("resource-id", "").rsplit(":id/", 1)[-1] in ("permission_deny_button", "permission_deny_and_dont_ask_again_button"):
                     tap(n)
                     break
             else:
