@@ -166,7 +166,7 @@ public class MainActivity extends Activity {
         root.addView(update);
         status = text("Котировки загружаются…", 13, false); root.addView(status);
         root.addView(text("Загрузка исторических данных", 19, true));
-        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 24 инструментов за цикл (ограничение по времени), история до 10 лет; для накопленной базы — обновление с перекрытием 30 дней. Работает при подключении к сети.", 12, false));
+        root.addView(text("Фоновая загрузка дневных свечей MOEX: до 24 инструментов за цикл (ограничение по времени), история до 5 лет; для накопленной базы — обновление с перекрытием 30 дней. Работает при подключении к сети.", 12, false));
         backfillStatus = text("Состояние загрузки будет показано после обновления.", 13, false);
         root.addView(backfillStatus);
         Button refreshBackfill = new Button(this); refreshBackfill.setText("Обновить состояние загрузки");
@@ -283,7 +283,7 @@ public class MainActivity extends Activity {
         fmt.setTimeZone(java.util.TimeZone.getTimeZone("Europe/Moscow"));
         java.util.Calendar tillCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Europe/Moscow"));
         java.util.Calendar fromCal = (java.util.Calendar)tillCal.clone();
-        fromCal.add(java.util.Calendar.DAY_OF_YEAR, -3650);
+        fromCal.add(java.util.Calendar.YEAR, -5);
         java.util.Calendar cursor = (java.util.Calendar)fromCal.clone();
         JSONArray combinedRows = new JSONArray();
         JSONArray combinedColumns = new JSONArray();
@@ -758,7 +758,7 @@ public class MainActivity extends Activity {
 
     private static class Candle { double open,high,low,close,volume; String date; }
     private ArrayList<Candle> fetchCandles(Stock stock,int interval,int days) throws Exception {
-        Calendar cal=Calendar.getInstance(); cal.add(Calendar.DAY_OF_YEAR,-days);
+        Calendar cal=Calendar.getInstance(java.util.TimeZone.getTimeZone("Europe/Moscow")); if(days==0)cal.add(Calendar.YEAR,-5);else cal.add(Calendar.DAY_OF_YEAR,-days);
         String from=String.format(Locale.US,"%tF",cal);
         ArrayList<Candle> result=new ArrayList<>();
         int receivedRows=0, rejectedRows=0;
@@ -910,7 +910,7 @@ public class MainActivity extends Activity {
         status.setText("Загружаю дневную, часовую и 10-минутную историю "+stock.ticker+"…");
         io.execute(() -> {
             try {
-                ArrayList<Candle> daily=fetchCandles(stock,24,3650);
+                ArrayList<Candle> daily=fetchCandles(stock,24,0);
                 ArrayList<Candle> hourly=null,tenMinute=null;
                 String hourlyError="",tenError="";
                 try{hourly=fetchCandles(stock,60,120);}catch(Exception e){hourlyError=e.getMessage();}
@@ -1049,7 +1049,7 @@ public class MainActivity extends Activity {
         io.execute(()->{
             try{
                 int interval=c.period.startsWith("Кратко")?10:(c.period.startsWith("Средне")?60:24);
-                int days=c.period.startsWith("Кратко")?30:(c.period.startsWith("Средне")?120:3650);
+                int days=c.period.startsWith("Кратко")?30:(c.period.startsWith("Средне")?120:0);
                 ArrayList<Candle>a=fetchCandles(selected,interval,days);
                 if(a.size()<55)throw new IOException("Недостаточно истории для выбранного периода: "+a.size()+" свечей.");
                 int n=a.size();double p=a.get(n-1).close,s20=sma(a,n,20),s50=sma(a,n,50),r=rsi(a,14);
@@ -1058,7 +1058,7 @@ public class MainActivity extends Activity {
                 if(c.period.startsWith("Долго")){score=0;if(p>s20)score+=2;if(s20>s50)score+=2;if(n>=200&&p>sma(a,n,200))score+=2;if(r>75)score-=2;if(r<50)score--;}
                 score=Math.max(-6,Math.min(6,score));
                 ArrayList<Candle> daily=interval==24?a:localDaily(selected.ticker);
-                if(interval!=24&&(daily.size()<300||!freshDaily(daily)))daily=fetchCandles(selected,24,3650);
+                if(interval!=24&&(daily.size()<300||!freshDaily(daily)))daily=fetchCandles(selected,24,0);
                 int horizon=interval==10?5:interval==60?60:252;
                 daily=completedDaily(daily);
                 Forecast prediction=forecast(daily,horizon);
@@ -1639,9 +1639,11 @@ public class CandleBackfillWorker extends Worker {
     }
 
     private void downloadTicker(Context context, String ticker,long deadline) throws Exception {
-        Calendar calendar = Calendar.getInstance();
-        calendar.add(Calendar.DAY_OF_YEAR, -3650);
-        String from = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(calendar.getTime());
+        Calendar calendar = Calendar.getInstance(java.util.TimeZone.getTimeZone("Europe/Moscow"));
+        calendar.add(Calendar.YEAR, -5);
+        SimpleDateFormat historyDateFormat = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        historyDateFormat.setTimeZone(java.util.TimeZone.getTimeZone("Europe/Moscow"));
+        String from = historyDateFormat.format(calendar.getTime());
         ProsperityDatabase existing=new ProsperityDatabase(context);
         try(android.database.Cursor c=existing.getReadableDatabase().rawQuery("SELECT COUNT(*),MAX(begin) FROM candles WHERE ticker=? AND interval=24",new String[]{ticker})){
             if(c.moveToFirst()&&c.getInt(0)>=300&&!c.isNull(1)&&context.getSharedPreferences("prosperity",Context.MODE_PRIVATE).getLong("full_history_"+ticker,0)>System.currentTimeMillis()-30L*86400000L){
