@@ -720,13 +720,13 @@ public class MainActivity extends Activity {
             edit.setOnClickListener(v->candidateDialog(c));del.setOnClickListener(v->{candidates.remove(c);savePlans();renderPlans();});
         }
         if(holdings.isEmpty())portfolioList.addView(text("Портфель пуст. Добавьте фактически купленные акции.",14,false));
-        double totalCost=0,totalValue=0,totalRiskCash=0;
+        double totalCost=0,totalValue=0,totalRiskCash=0,coveredCost=0;
         int missingQuotes=0,missingStops=0;
         for(Holding h:new ArrayList<>(holdings)){
             double p=current(h.ticker);double cost=h.quantity*h.buy;totalCost+=cost;
             String currentText=Double.isNaN(p)?"—":displayPrice(p)+" ₽";
             String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.US,"%+.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
-            if(Double.isFinite(p)&&p>0)totalValue+=p*h.quantity;else missingQuotes++;
+            if(Double.isFinite(p)&&p>0){totalValue+=p*h.quantity;coveredCost+=cost;}else missingQuotes++;
             if(h.stop<=0||!Double.isFinite(h.stop))missingStops++;
             if(h.stop>0&&Double.isFinite(p))totalRiskCash+=Math.max(0,p-h.stop)*h.quantity;
             String signal=Double.isNaN(p)?"Нет котировки — контроль уровней недоступен":"Держать под наблюдением";
@@ -740,7 +740,7 @@ public class MainActivity extends Activity {
             card.addView(text("Стоп-цена: "+displayPrice(h.stop)+" ₽ • Цель: "+displayPrice(h.target)+" ₽",13,true));
             double riskPct=Double.isFinite(p)&&p>0?Math.max(0,p-h.stop)/p*100.0:Double.NaN;
             double riskMoney=h.stop>0&&Double.isFinite(p)?Math.max(0,p-h.stop)*h.quantity:Double.NaN;
-            card.addView(text(h.stop<=0?"Ручной стоп не задан.":!Double.isFinite(p)?"Риск неизвестен: нет котировки.":"Риск до стопа: "+money(riskMoney)+" ₽ ("+fmt(riskPct)+"% от текущей цены). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
+            card.addView(text(h.stop<=0?"Ручной стоп не задан.":!Double.isFinite(p)?"Риск неизвестен: нет котировки.":p<=h.stop?"Стоп достигнут или пройден. Дальнейший убыток не ограничен этим уровнем.":"Риск до стопа: "+money(riskMoney)+" ₽ ("+fmt(riskPct)+"% от текущей цены). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
             card.addView(text("Контроль ручных уровней: "+signal,14,true));
             for(Stock st:stocks)if(st.ticker.equals(h.ticker)){card.addView(text("Источник цены: "+st.source+"; время получения каталога: "+new java.util.Date(prefs.getLong("updated",0)),12,false));break;}
             Button forecastButton=new Button(this);forecastButton.setText("Прогноз и рекомендации");card.addView(forecastButton);forecastButton.setOnClickListener(v->analyzeCandidate(new Candidate(h.ticker,h.buy,h.stop,h.target,"Краткосрочный")));
@@ -749,6 +749,7 @@ public class MainActivity extends Activity {
         }
         if(!holdings.isEmpty()){
             portfolioList.addView(text("Вложено: "+money(totalCost)+" ₽ • Текущая стоимость по доступным котировкам: "+(missingQuotes==holdings.size()?"—":money(totalValue)+" ₽"),14,true));
+            if(missingQuotes>0&&totalCost>0)portfolioList.addView(text("Покрытие котировками по стоимости покупки: "+fmt(100*coveredCost/totalCost)+"%. Полная рыночная стоимость неизвестна.",13,true));
             double portfolioRiskPct=totalValue>0&&missingQuotes==0&&missingStops==0?totalRiskCash/totalValue*100.0:Double.NaN;
             if(missingQuotes>0||missingStops>0)portfolioList.addView(text("Общий риск не определён: без цены "+missingQuotes+", без стопа "+missingStops+".",13,true));
             portfolioList.addView(text("Частичная оценка убытка до установленных стопов: "+money(totalRiskCash)+" ₽ ("+fmt(portfolioRiskPct)+"% текущей стоимости портфеля). Это оценка по стопам, не максимальный возможный убыток.",13,true));
@@ -1383,8 +1384,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 64', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.5"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 65', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.6"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
@@ -1592,6 +1593,7 @@ public class CandleBackfillWorker extends Worker {
                         }
                     }
                 }
+                if(tickerError!=null&&android.os.SystemClock.elapsedRealtime()>=deadline)break; // Resume this ticker next cycle, not the next ticker.
                 java.util.HashSet<String> failedNow=new java.util.HashSet<>(progress.getStringSet("candle_backfill_failed",java.util.Collections.emptySet()));
                 if(tickerError==null)failedNow.remove(ticker);else failedNow.add(ticker);
                 progress.edit().putStringSet("candle_backfill_failed",failedNow).apply();
