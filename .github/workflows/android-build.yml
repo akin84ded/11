@@ -8,6 +8,7 @@ on:
       - 'AndroidManifest.xml'
       - '.github/scripts/**'
       - '.github/workflows/android-build.yml'
+      - '.github/workflows/android-emulator-smoke.yml'
 
 permissions:
   contents: read
