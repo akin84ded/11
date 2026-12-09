@@ -1,0 +1,106 @@
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "ru.mos2.prosperity"
+REPORT = Path("reports")
+REPORT.mkdir(exist_ok=True)
+def adb(*args):
+    return subprocess.check_output(["adb", *args], timeout=60)
+def shell(*args):
+    return adb("shell", *args)
+def nodes():
+    shell("uiautomator", "dump", "/sdcard/functional.xml")
+    return ET.fromstring(adb("exec-out", "cat", "/sdcard/functional.xml")).iter("node")
+def find(value, prefix=False):
+    for _ in range(8):
+        for n in nodes():
+            t = n.get("text", "")
+            if (t.casefold().startswith(value.casefold()) if prefix else t.casefold() == value.casefold()):
+                return n
+        time.sleep(2)
+    raise AssertionError("Missing UI text: " + value)
+def find_below(value, prefix=False):
+    # UIAutomator exposes only visible children of the portfolio ScrollView.
+    # Search the actual UI, never substitute a source-code assertion.
+    for _ in range(7):
+        current = list(nodes())
+        for n in current:
+            t = n.get("text", "")
+            if n.get("package") == PACKAGE and (t.casefold().startswith(value.casefold()) if prefix else t.casefold() == value.casefold()):
+                return n
+        scroll = next((n for n in current if n.get("package") == PACKAGE and n.get("scrollable") == "true"), None)
+        if scroll is None:
+            raise AssertionError("Portfolio scroll container not visible")
+        x1,y1,x2,y2 = map(int,re.findall(r"\d+",scroll.attrib["bounds"]))
+        x = str((x1+x2)//2)
+        shell("input","swipe",x,str(y1+(y2-y1)*4//5),x,str(y1+(y2-y1)//5),"450")
+        time.sleep(1)
+    raise AssertionError("Missing UI text after scrolling: " + value)
+def tap(n):
+    x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
+    shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
+    time.sleep(1)
+def click(t):
+    tap(find(t))
+def launch():
+    shell("monkey","-p",PACKAGE,"-c","android.intent.category.LAUNCHER","1")
+    time.sleep(8)
+    # Fresh installs and pm clear can trigger Android 13+ notification consent.
+    # Deny only the known system notification prompt on the test emulator.
+    for _ in range(5):
+        current = list(nodes())
+        if any(n.get("resource-id", "").endswith(":id/permission_message") and "notifications" in n.get("text", "").casefold() for n in current):
+            for n in current:
+                if n.get("package") in ("com.google.android.permissioncontroller", "com.android.permissioncontroller") and n.get("resource-id", "").endswith(":id/permission_deny_button"):
+                    tap(n)
+                    break
+            else:
+                raise AssertionError("Notification consent dialog has no deny button")
+        elif any(n.get("package") == PACKAGE for n in current):
+            return
+        time.sleep(2)
+    raise AssertionError("App UI not visible after launch")
+def record(name):
+    (REPORT/(name+".xml")).write_bytes(adb("exec-out","cat","/sdcard/functional.xml"))
+    (REPORT/(name+".png")).write_bytes(adb("exec-out","screencap","-p"))
+try:
+    shell("pm","clear",PACKAGE)
+    shell("svc","wifi","disable")
+    shell("svc","data","disable")
+    launch()
+    click("Перспективные")
+    find("Добавить кандидата")
+    click("Рынок")
+    find("Проверить результаты прогнозов")
+    click("Мой портфель")
+    click("Добавить акцию в портфель")
+    for hint,value in [("Тикер, например SBER","SBER"),("Количество акций (шт.)","2"),("Средняя цена покупки (₽)","100")]:
+        tap(find(hint))
+        shell("input","text",value)
+    shell("input","keyevent","4")
+    click("Сохранить")
+    find("SBER • 2",True)
+    find("Стоимость покупки: 200 ₽ •",True)
+    find_below("Общий риск не определён: без цены 1, без стопа 1.")
+    record("portfolio-offline")
+    shell("am","force-stop",PACKAGE)
+    launch()
+    click("Мой портфель")
+    find("SBER • 2",True)
+    find("Стоимость покупки: 200 ₽ •",True)
+    record("portfolio-restarted")
+    (REPORT/"functional-result.txt").write_text("PASS navigation, offline portfolio cost, unknown risk, restart persistence\n")
+except Exception:
+    try:
+        list(nodes())
+        record("functional-failure")
+    except Exception as diagnostic_error:
+        print("Could not capture failure UI:", diagnostic_error)
+    raise
+finally:
+    (REPORT/"functional-logcat.txt").write_bytes(adb("logcat","-d"))
+    shell("svc","wifi","enable")
+    shell("svc","data","enable")

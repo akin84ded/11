@@ -1,0 +1,61 @@
+name: Android emulator smoke
+on:
+  push:
+    branches: [fix/backfill-calendar-3.14.23]
+    paths:
+      - 'MOS2_Android_2.0_SOURCE.zip'
+      - 'AndroidManifest.xml'
+      - '.github/scripts/**'
+      - '.github/workflows/android-build.yml'
+      - '.github/workflows/android-emulator-smoke.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for matching APK build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[] | select(.name=="MOS2 Android source check and APK build") | [.id,.status,.conclusion] | @tsv' | head -1)
+            if [ -n "$run" ]; then
+              read -r id status conclusion <<< "$run"
+              if [ "$status" = completed ]; then
+                test "$conclusion" = success
+                gh run download "$id" --repo "$GITHUB_REPOSITORY" --name mos2-android-build-output --dir "$RUNNER_TEMP/analitika-apk"
+                find "$RUNNER_TEMP/analitika-apk" -type f -print
+                apk=$(find "$RUNNER_TEMP/analitika-apk" -type f -name '*.apk' -print -quit)
+                test -n "$apk"
+                cp "$apk" "$RUNNER_TEMP/analitika-test.apk"
+                echo "TEST_APK=$RUNNER_TEMP/analitika-test.apk" >> "$GITHUB_ENV"
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "Matching build did not finish" >&2
+          exit 1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash "$GITHUB_WORKSPACE/.github/scripts/emulator-smoke.sh" && python3 "$GITHUB_WORKSPACE/.github/scripts/emulator-functional.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-diagnostics
+          path: reports/
