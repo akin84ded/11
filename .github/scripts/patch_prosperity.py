@@ -119,7 +119,10 @@ public class MainActivity extends Activity {
         shell.setOrientation(LinearLayout.VERTICAL);
         shell.setBackgroundColor(0xfff5f7fa);
         setContentView(shell);
-        shell.addView(text("Аналитика", 24, true));
+        String installedVersion;
+        try { installedVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (android.content.pm.PackageManager.NameNotFoundException e) { installedVersion = null; }
+        shell.addView(text("Аналитика"+(installedVersion==null?"":" "+installedVersion), 24, true));
         android.widget.FrameLayout content = new android.widget.FrameLayout(this);
         shell.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         ScrollView[] pages = new ScrollView[3];
@@ -287,10 +290,8 @@ public class MainActivity extends Activity {
                 String payload = new String(out.toByteArray(), StandardCharsets.UTF_8);
                 String trimmed = payload.trim();
                 if (trimmed.startsWith("<")) {
-                    String preview = trimmed.replaceAll("\\s+", " ");
-                    if (preview.length() > 180) preview = preview.substring(0, 180);
-                    throw new IOException("MOEX calendar returned HTML instead of JSON (HTTP " + code +
-                        ", Content-Type " + connection.getContentType() + "): " + preview);
+                    android.util.Log.w("Analitika", "Calendar returned HTML for "+from+".."+till+"; HTTP "+code+"; "+connection.getContentType());
+                    throw new IOException("Сервис календаря MOEX вернул HTML вместо JSON (HTTP "+code+"). Период: "+from+" — "+till);
                 }
                 JSONObject response;
                 try { response = new JSONObject(payload); }
@@ -1384,8 +1385,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 62', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.3"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 63', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.4"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
