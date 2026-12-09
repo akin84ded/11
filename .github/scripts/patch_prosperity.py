@@ -252,6 +252,32 @@ public class MainActivity extends Activity {
     }
 
     // Fetch the official MOEX stock-market calendar for the same rolling period as candle history.
+    private JSONObject fetchCalendarPage(String from,String till,int start) throws Exception {
+        Exception last=null;
+        for(String base:new String[]{"https://iss.moex.com/iss/calendars/stock","https://apim.moex.com/iss/calendars/stock.json"}){
+            HttpURLConnection connection=null;
+            try{
+                connection=(HttpURLConnection)new URL(base+"?iss.meta=off&show_all_days=1&iss.only=off_days&from="+from+"&till="+till+"&start="+start).openConnection();
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(12000);connection.setReadTimeout(20000);
+                connection.setRequestProperty("Accept","application/json");
+                connection.setRequestProperty("User-Agent","Analitika-Android/1.0");
+                int code=connection.getResponseCode();
+                if(code!=200)throw new IOException("HTTP "+code);
+                ByteArrayOutputStream out=new ByteArrayOutputStream();
+                try(InputStream in=connection.getInputStream()){
+                    byte[] buf=new byte[8192];int n;
+                    while((n=in.read(buf))!=-1){if(out.size()+n>2000000)throw new IOException("Слишком большой ответ календаря");out.write(buf,0,n);}
+                }
+                JSONObject result=new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
+                if(result.optJSONObject("off_days")==null)throw new IOException("Нет таблицы off_days");
+                return result;
+            }catch(Exception e){last=e;android.util.Log.w("Analitika","Calendar endpoint failed: "+base,e);}
+            finally{if(connection!=null)connection.disconnect();}
+        }
+        throw new IOException("Календарь MOEX недоступен: "+from+" — "+till,last);
+    }
+
     private JSONObject fetchStockCalendar() throws Exception {
         java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
         fmt.setTimeZone(java.util.TimeZone.getTimeZone("Europe/Moscow"));
@@ -271,34 +297,11 @@ public class MainActivity extends Activity {
             if (chunkEnd.after(tillCal)) chunkEnd = (java.util.Calendar)tillCal.clone();
             String from = fmt.format(cursor.getTime());
             String till = fmt.format(chunkEnd.getTime());
-            String endpoint = "https://iss.moex.com/iss/calendars/stock.json?show_all_days=1&from=" +
-                from + "&till=" + till + "&iss.only=off_days&off_days.columns=tradedate,is_traded,reason";
-            HttpURLConnection connection = null;
-            try {
-                connection = (HttpURLConnection)new URL(endpoint).openConnection();
-                connection.setConnectTimeout(20000);
-                connection.setReadTimeout(45000);
-                connection.setRequestProperty("User-Agent", "Analitika-Android/1.0");
-                connection.setRequestProperty("Accept", "application/json");
-                int code = connection.getResponseCode();
-                if (code != 200) throw new IOException("MOEX calendar HTTP " + code + " for " + from + ".." + till);
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                try (InputStream in = connection.getInputStream()) {
-                    byte[] buffer = new byte[8192]; int count;
-                    while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
-                }
-                String payload = new String(out.toByteArray(), StandardCharsets.UTF_8);
-                String trimmed = payload.trim();
-                if (trimmed.startsWith("<")) {
-                    android.util.Log.w("Analitika", "Calendar returned HTML for "+from+".."+till+"; HTTP "+code+"; "+connection.getContentType());
-                    throw new IOException("Сервис календаря MOEX вернул HTML вместо JSON (HTTP "+code+"). Период: "+from+" — "+till);
-                }
-                JSONObject response;
-                try { response = new JSONObject(payload); }
-                catch (org.json.JSONException parseError) {
-                    throw new IOException("MOEX calendar returned invalid JSON (HTTP " + code +
-                        ", Content-Type " + connection.getContentType() + ")", parseError);
-                }
+            HashSet<String> calendarDates=new HashSet<>();
+            long expectedDays=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(from),java.time.LocalDate.parse(till))+1;
+            for(int page=0;calendarDates.size()<expectedDays;page++){
+                if(page>=366)throw new IOException("Превышен лимит страниц календаря");
+                JSONObject response=fetchCalendarPage(from,till,calendarDates.size());
                 JSONObject block = response.optJSONObject("off_days");
                 JSONArray columns = block == null ? null : block.optJSONArray("columns");
                 JSONArray rows = block == null ? null : block.optJSONArray("data");
@@ -313,7 +316,6 @@ public class MainActivity extends Activity {
                 }
                 if (dateIndex < 0 || tradedIndex < 0 || reasonIndex < 0)
                     throw new IOException("Unexpected MOEX calendar columns for " + from + ".." + till);
-                HashSet<String> calendarDates=new HashSet<>();
                 for (int i=0; i<rows.length(); i++) {
                     JSONArray source = rows.optJSONArray(i);
                     if (source == null) continue;
@@ -325,10 +327,6 @@ public class MainActivity extends Activity {
                     row.put(source.opt(reasonIndex));
                     combinedRows.put(row);
                 }
-                long expectedDays=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(from),java.time.LocalDate.parse(till))+1;
-                if(calendarDates.size()!=expectedDays)throw new IOException("Неполный календарь "+from+".."+till);
-            } finally {
-                if (connection != null) connection.disconnect();
             }
             cursor = (java.util.Calendar)chunkEnd.clone();
             cursor.add(java.util.Calendar.DAY_OF_YEAR, 1);
@@ -1385,8 +1383,8 @@ strings.write_text("""<resources>
 if gradle.exists():
     g = gradle.read_text(encoding="utf-8")
     import re
-    g = re.sub(r'versionCode\s+\d+', 'versionCode 63', g)
-    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.4"', g)
+    g = re.sub(r'versionCode\s+\d+', 'versionCode 64', g)
+    g = re.sub(r'versionName\s+"[^"]+"', 'versionName "3.17.5"', g)
     # Use assignment syntax for Android DSL properties (Gradle 10 compatibility).
     g = re.sub(r'(?m)^(\s*)(namespace|compileSdk|minSdk|targetSdk)\s+([^\n]+)$', r'\1\2 = \3', g)
     g = g.replace('applicationId "ru.mos2.app"', 'applicationId "ru.mos2.prosperity"')
