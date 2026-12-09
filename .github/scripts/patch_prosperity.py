@@ -353,7 +353,7 @@ public class MainActivity extends Activity {
                         if(coverage.moveToFirst()&&!coverage.isNull(0)&&!coverage.isNull(1)){
                             java.time.LocalDate first=java.time.LocalDate.parse(coverage.getString(0)),last=java.time.LocalDate.parse(coverage.getString(1));
                             java.time.LocalDate today=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow"));
-                            calendarPresent=!first.isAfter(today.minusDays(3649))&&!last.isBefore(today)&&coverage.getLong(2)==java.time.temporal.ChronoUnit.DAYS.between(first,last)+1;
+                            calendarPresent=!first.isAfter(today.minusYears(5))&&!last.isBefore(today)&&coverage.getLong(2)==java.time.temporal.ChronoUnit.DAYS.between(first,last)+1;
                         }
                     }
                     if(!calendarPresent||lastCalendar>System.currentTimeMillis()||System.currentTimeMillis()-lastCalendar>86400000L){
