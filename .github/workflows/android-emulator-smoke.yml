@@ -3,7 +3,10 @@ on:
   push:
     branches: [fix/backfill-calendar-3.14.23]
     paths:
-      - '.github/scripts/patch_prosperity.py'
+      - 'MOS2_Android_2.0_SOURCE.zip'
+      - 'AndroidManifest.xml'
+      - '.github/scripts/**'
+      - '.github/workflows/android-build.yml'
       - '.github/workflows/android-emulator-smoke.yml'
   workflow_dispatch:
 permissions:
