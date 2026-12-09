@@ -22,6 +22,23 @@ def find(value, prefix=False):
                 return n
         time.sleep(2)
     raise AssertionError("Missing UI text: " + value)
+def find_below(value, prefix=False):
+    # UIAutomator exposes only visible children of the portfolio ScrollView.
+    # Search the actual UI, never substitute a source-code assertion.
+    for _ in range(7):
+        current = list(nodes())
+        for n in current:
+            t = n.get("text", "")
+            if n.get("package") == PACKAGE and (t.casefold().startswith(value.casefold()) if prefix else t.casefold() == value.casefold()):
+                return n
+        scroll = next((n for n in current if n.get("package") == PACKAGE and n.get("scrollable") == "true"), None)
+        if scroll is None:
+            raise AssertionError("Portfolio scroll container not visible")
+        x1,y1,x2,y2 = map(int,re.findall(r"\d+",scroll.attrib["bounds"]))
+        x = str((x1+x2)//2)
+        shell("input","swipe",x,str(y1+(y2-y1)*4//5),x,str(y1+(y2-y1)//5),"450")
+        time.sleep(1)
+    raise AssertionError("Missing UI text after scrolling: " + value)
 def tap(n):
     x1,y1,x2,y2 = map(int,re.findall(r"\d+",n.attrib["bounds"]))
     shell("input","tap",str((x1+x2)//2),str((y1+y2)//2))
@@ -67,7 +84,7 @@ try:
     click("Сохранить")
     find("SBER • 2",True)
     find("Стоимость покупки: 200 ₽ •",True)
-    find("Общий риск не определён",True)
+    find_below("Общий риск не определён: без цены 1, без стопа 1.")
     record("portfolio-offline")
     shell("am","force-stop",PACKAGE)
     launch()
