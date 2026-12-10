@@ -96,11 +96,20 @@ try:
     xml = '<?xml version="1.0" encoding="utf-8"?><map><string name="quotes_cache">'+escape(json.dumps(fixture,ensure_ascii=False))+'</string></map>'
     subprocess.run(["adb","shell","run-as",PACKAGE,"mkdir","-p","shared_prefs"],check=True,timeout=60)
     subprocess.run(["adb","shell",f"run-as {PACKAGE} sh -c 'cat > shared_prefs/prosperity.xml'"],input=xml.encode(),check=True,timeout=60)
+    # Verify the exact bytes received by the emulator before testing UI filtering.
+    stored = adb("exec-out","run-as",PACKAGE,"cat","shared_prefs/prosperity.xml")
+    assert ET.fromstring(stored).find("./string[@name='quotes_cache']").text == json.dumps(fixture,ensure_ascii=False), "Catalog fixture write/readback mismatch"
     launch()
+    # Capture startup UI before entering the dialog, including cache error status.
+    list(nodes())
+    record("catalog-startup")
     click("Мой портфель")
     click("Добавить акцию в портфель")
     tap(find("Тикер, название или ISIN"))
     shell("input","text","RU0009029540")
+    find("RU0009029540")
+    list(nodes())
+    record("catalog-isin-query")
     tap(find("SBER — ",True))
     for hint,value in [("Количество акций (шт.)","2"),("Средняя цена покупки (₽)","100")]:
         tap(find(hint))
