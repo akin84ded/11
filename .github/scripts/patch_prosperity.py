@@ -688,8 +688,11 @@ public class MainActivity extends Activity {
         period.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,periods));
         box.addView(ticker);box.addView(new TextView(this){{setText("Период оценки");}});box.addView(period);box.addView(entry);box.addView(stop);box.addView(target);
         if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(true);entry.setText(existing.entry==0?"":String.valueOf(existing.entry));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));for(int i=0;i<periods.length;i++)if(periods[i].equals(existing.period))period.setSelection(i);}
-        new AlertDialog.Builder(this).setTitle(existing==null?"Новый кандидат":"Изменить план входа").setView(box)
-          .setPositiveButton("Сохранить",(d,w)->{
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(existing==null?"Новый кандидат":"Изменить план входа").setView(box)
+          .setPositiveButton("Сохранить",null).setNegativeButton("Отмена",null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(plansReadFailed){Toast.makeText(this,"Сохранение заблокировано: исходные записи повреждены",Toast.LENGTH_LONG).show();return;}
             String t=ticker.getText().toString().trim().toUpperCase(Locale.ROOT);
             if(!confirmedInstrument(ticker,t,existing==null?null:existing.ticker)){Toast.makeText(this,"Выберите подтверждённый инструмент из списка",Toast.LENGTH_LONG).show();return;}
             double e=val(entry);
@@ -697,8 +700,8 @@ public class MainActivity extends Activity {
             Candidate c=new Candidate(t,e,val(stop),val(target),period.getSelectedItem().toString());
             
             if(e>0&&((c.stop>0&&c.stop>=e)||(c.target>0&&c.target<=e))){Toast.makeText(this,"Стоп должен быть ниже входа, а цель — выше входа",Toast.LENGTH_LONG).show();return;}
-            if(existing!=null)candidates.remove(existing);candidates.add(c);savePlans();renderPlans();
-          }).setNegativeButton("Отмена",null).show();
+            if(existing!=null)candidates.remove(existing);candidates.add(c);savePlans();renderPlans();dialog.dismiss();
+          });
     }
     private void holdingDialog(Holding existing) {
         LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(8),dp(16),0);box.setOrientation(LinearLayout.VERTICAL);
@@ -707,8 +710,11 @@ public class MainActivity extends Activity {
         EditText target=numericField("Целевая цена выхода (₽, необязательно)");
         box.addView(ticker);box.addView(qty);box.addView(buy);box.addView(stop);box.addView(target);
         if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(true);qty.setText(String.valueOf(existing.quantity));buy.setText(String.valueOf(existing.buy));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));}
-        new AlertDialog.Builder(this).setTitle(existing==null?"Добавить позицию":"Изменить позицию").setView(box)
-          .setPositiveButton("Сохранить",(d,w)->{
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(existing==null?"Добавить позицию":"Изменить позицию").setView(box)
+          .setPositiveButton("Сохранить",null).setNegativeButton("Отмена",null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(plansReadFailed){Toast.makeText(this,"Сохранение заблокировано: исходные записи повреждены",Toast.LENGTH_LONG).show();return;}
             String t=ticker.getText().toString().trim().toUpperCase(Locale.ROOT);
             if(!confirmedInstrument(ticker,t,existing==null?null:existing.ticker)){Toast.makeText(this,"Выберите подтверждённый инструмент из списка",Toast.LENGTH_LONG).show();return;}
             if(t.isEmpty()||val(qty)<=0||val(buy)<=0){Toast.makeText(this,"Укажите тикер, количество и цену покупки",Toast.LENGTH_LONG).show();return;}
@@ -716,8 +722,8 @@ public class MainActivity extends Activity {
             
             if((sl>0&&sl>=b)||(tp>0&&tp<=b)){Toast.makeText(this,"Стоп должен быть ниже цены покупки, а цель — выше неё",Toast.LENGTH_LONG).show();return;}
             Holding h=new Holding(t,val(qty),b,sl,tp);
-            if(existing!=null)holdings.remove(existing);holdings.add(h);savePlans();renderPlans();
-          }).setNegativeButton("Отмена",null).show();
+            if(existing!=null)holdings.remove(existing);holdings.add(h);savePlans();renderPlans();dialog.dismiss();
+          });
     }
     private void renderPlans() {
         if(watchList==null||portfolioList==null)return;
