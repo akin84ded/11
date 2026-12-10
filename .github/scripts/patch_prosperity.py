@@ -666,7 +666,23 @@ public class MainActivity extends Activity {
         e.setSingleLine(true);e.setThreshold(1);e.setHint("Тикер, название или ISIN");
         ArrayList<String> options=new ArrayList<>();
         for(Stock st:stocks)options.add(st.ticker+" — "+st.name+" — "+st.isin);
-        e.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_dropdown_item_1line,options));
+        e.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_dropdown_item_1line,new ArrayList<String>(options)) {
+            private final android.widget.Filter instrumentFilter=new android.widget.Filter(){
+                @Override protected FilterResults performFiltering(CharSequence constraint){
+                    String query=constraint==null?"":constraint.toString().trim().toLowerCase(Locale.ROOT);
+                    ArrayList<String> matches=new ArrayList<>();
+                    if(!query.isEmpty())for(String option:options)
+                        if(option.toLowerCase(Locale.ROOT).contains(query))matches.add(option);
+                    FilterResults result=new FilterResults();result.values=matches;result.count=matches.size();return result;
+                }
+                @Override protected void publishResults(CharSequence constraint,FilterResults result){
+                    setNotifyOnChange(false);clear();
+                    if(result.values!=null)for(Object option:(java.util.List<?>)result.values)add((String)option);
+                    if(result.count>0)notifyDataSetChanged();else notifyDataSetInvalidated();
+                }
+            };
+            @Override public android.widget.Filter getFilter(){return instrumentFilter;}
+        });
         e.setOnItemClickListener((parent,view,position,id)->{
             String choice=(String)parent.getItemAtPosition(position);
             String t=choice.substring(0,choice.indexOf(" — "));
