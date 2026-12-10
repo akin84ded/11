@@ -94,11 +94,27 @@ try:
     from xml.sax.saxutils import escape
     fixture = {"securities":{"columns":["SECID","BOARDID","SHORTNAME","ISIN"],"data":[["SBER","TQBR","Сбербанк","RU0009029540"],["OZPH","TQBR","Озон Фармацевтика","RU000A109B25"]]},"marketdata":{"columns":["SECID","BOARDID","LAST","CHANGE"],"data":[]}}
     xml = '<?xml version="1.0" encoding="utf-8"?><map><string name="quotes_cache">'+escape(json.dumps(fixture,ensure_ascii=False))+'</string></map>'
-    subprocess.run(["adb","shell","run-as",PACKAGE,"mkdir","-p","shared_prefs"],check=True,timeout=60)
-    subprocess.run(["adb","shell",f"run-as {PACKAGE} sh -c 'cat > shared_prefs/prosperity.xml'"],input=xml.encode(),check=True,timeout=60)
-    # Verify the exact bytes received by the emulator before testing UI filtering.
-    stored = adb("exec-out","run-as",PACKAGE,"cat","shared_prefs/prosperity.xml")
+    # The release APK must remain non-debuggable. Only the disposable
+    # google_apis CI emulator is elevated, never the application itself.
+    assert shell("getprop","ro.kernel.qemu").strip() == b"1", "Fixture requires an emulator"
+    adb("root")
+    adb("wait-for-device")
+    assert shell("id","-u").strip() == b"0", "CI emulator root unavailable"
+    app_dir = "/data/user/0/" + PACKAGE
+    owner = shell("stat","-c","%u:%g",app_dir).decode().strip()
+    assert re.fullmatch(r"[0-9]+:[0-9]+",owner), "Unexpected app owner"
+    prefs_dir = app_dir + "/shared_prefs"
+    prefs_file = prefs_dir + "/prosperity.xml"
+    shell("mkdir","-p",prefs_dir)
+    subprocess.run(["adb","shell",f"cat > {prefs_file}"],input=xml.encode(),check=True,timeout=60)
+    shell("chown",owner,prefs_dir,prefs_file)
+    shell("chmod","771",prefs_dir)
+    shell("chmod","660",prefs_file)
+    shell("restorecon","-RF",prefs_dir)
+    stored = adb("exec-out","cat",prefs_file)
     assert ET.fromstring(stored).find("./string[@name='quotes_cache']").text == json.dumps(fixture,ensure_ascii=False), "Catalog fixture write/readback mismatch"
+    adb("unroot")
+    adb("wait-for-device")
     launch()
     # Capture startup UI before entering the dialog, including cache error status.
     list(nodes())
