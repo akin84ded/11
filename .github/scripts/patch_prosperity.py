@@ -661,32 +661,33 @@ public class MainActivity extends Activity {
             prefs.edit().putString("candidates",a.toString()).putString("holdings",h.toString()).apply();
         } catch(Exception ignored) {plansReadFailed=true;}
     }
-    private AutoCompleteTextView instrumentField() {
-        AutoCompleteTextView e=new AutoCompleteTextView(this);
-        e.setSingleLine(true);e.setThreshold(1);e.setHint("Тикер, название или ISIN");
-        ArrayList<String> options=new ArrayList<>();
-        for(Stock st:stocks)options.add(st.ticker+" — "+st.name+" — "+st.isin);
-        e.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_dropdown_item_1line,new ArrayList<String>(options)) {
-            private final android.widget.Filter instrumentFilter=new android.widget.Filter(){
-                @Override protected FilterResults performFiltering(CharSequence constraint){
-                    String query=constraint==null?"":constraint.toString().trim().toLowerCase(Locale.ROOT);
-                    ArrayList<String> matches=new ArrayList<>();
-                    if(!query.isEmpty())for(String option:options)
-                        if(option.toLowerCase(Locale.ROOT).contains(query))matches.add(option);
-                    FilterResults result=new FilterResults();result.values=matches;result.count=matches.size();return result;
+    private EditText instrumentField(LinearLayout box) {
+        EditText e=new EditText(this);
+        e.setSingleLine(true);e.setHint("Тикер, название или ISIN");
+        box.addView(e);
+        LinearLayout results=new LinearLayout(this);results.setOrientation(LinearLayout.VERTICAL);
+        box.addView(results);
+        e.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){
+                e.setTag(null);results.removeAllViews();
+                String query=s.toString().trim().toLowerCase(Locale.ROOT);
+                if(query.isEmpty())return;
+                ArrayList<Stock> matches=new ArrayList<>();
+                for(Stock st:stocks){
+                    if("OZPN".equals(st.ticker))continue;
+                    if(st.ticker.toLowerCase(Locale.ROOT).contains(query)||st.name.toLowerCase(Locale.ROOT).contains(query)||st.isin.toLowerCase(Locale.ROOT).contains(query))matches.add(st);
                 }
-                @Override protected void publishResults(CharSequence constraint,FilterResults result){
-                    setNotifyOnChange(false);clear();
-                    if(result.values!=null)for(Object option:(java.util.List<?>)result.values)add((String)option);
-                    if(result.count>0)notifyDataSetChanged();else notifyDataSetInvalidated();
+                matches.sort((a,b)->Boolean.compare(!a.ticker.equalsIgnoreCase(query)&&!a.isin.equalsIgnoreCase(query),!b.ticker.equalsIgnoreCase(query)&&!b.isin.equalsIgnoreCase(query)));
+                for(int i=0;i<Math.min(4,matches.size());i++){
+                    Stock st=matches.get(i);Button choice=new Button(MainActivity.this);
+                    choice.setAllCaps(false);choice.setText(st.ticker+" — "+st.name+" — "+st.isin);
+                    choice.setOnClickListener(v->{e.setText(st.ticker);e.setSelection(st.ticker.length());e.setTag(st.ticker);results.removeAllViews();});
+                    results.addView(choice);
                 }
-            };
-            @Override public android.widget.Filter getFilter(){return instrumentFilter;}
-        });
-        e.setOnItemClickListener((parent,view,position,id)->{
-            String choice=(String)parent.getItemAtPosition(position);
-            String t=choice.substring(0,choice.indexOf(" — "));
-            e.setText(t,false);e.setSelection(t.length());e.setTag(t);
+                if(matches.isEmpty()){TextView hint=new TextView(MainActivity.this);hint.setText(stocks.isEmpty()?"Каталог недоступен. Обновите котировки.":"Инструменты не найдены");results.addView(hint);}
+            }
+            public void afterTextChanged(android.text.Editable s){}
         });
         return e;
     }
@@ -698,11 +699,11 @@ public class MainActivity extends Activity {
     }
     private void candidateDialog(Candidate existing) {
         LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(8),dp(16),0);box.setOrientation(LinearLayout.VERTICAL);
-        EditText ticker=instrumentField(); EditText entry=numericField("Цена входа (₽, можно оставить пустой)");
+        EditText ticker=instrumentField(box); EditText entry=numericField("Цена входа (₽, можно оставить пустой)");
         EditText stop=numericField("Стоп-цена (₽, можно рассчитать автоматически)"); EditText target=numericField("Цель (₽, можно рассчитать автоматически)");
         Spinner period=new Spinner(this);String[] periods={"Краткосрочный","Среднесрочный","Долгосрочный"};
         period.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,periods));
-        box.addView(ticker);box.addView(new TextView(this){{setText("Период оценки");}});box.addView(period);box.addView(entry);box.addView(stop);box.addView(target);
+        box.addView(new TextView(this){{setText("Период оценки");}});box.addView(period);box.addView(entry);box.addView(stop);box.addView(target);
         if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(true);entry.setText(existing.entry==0?"":String.valueOf(existing.entry));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));for(int i=0;i<periods.length;i++)if(periods[i].equals(existing.period))period.setSelection(i);}
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(existing==null?"Новый кандидат":"Изменить план входа").setView(box)
           .setPositiveButton("Сохранить",null).setNegativeButton("Отмена",null).create();
@@ -721,10 +722,10 @@ public class MainActivity extends Activity {
     }
     private void holdingDialog(Holding existing) {
         LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(8),dp(16),0);box.setOrientation(LinearLayout.VERTICAL);
-        EditText ticker=instrumentField(); EditText qty=numericField("Количество акций (шт.)");
+        EditText ticker=instrumentField(box); EditText qty=numericField("Количество акций (шт.)");
         EditText buy=numericField("Средняя цена покупки (₽)"); EditText stop=numericField("Стоп-цена выхода (₽, необязательно)");
         EditText target=numericField("Целевая цена выхода (₽, необязательно)");
-        box.addView(ticker);box.addView(qty);box.addView(buy);box.addView(stop);box.addView(target);
+        box.addView(qty);box.addView(buy);box.addView(stop);box.addView(target);
         if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(true);qty.setText(String.valueOf(existing.quantity));buy.setText(String.valueOf(existing.buy));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));}
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(existing==null?"Добавить позицию":"Изменить позицию").setView(box)
           .setPositiveButton("Сохранить",null).setNegativeButton("Отмена",null).create();
