@@ -78,7 +78,31 @@ try:
     find("Проверить результаты прогнозов")
     click("Мой портфель")
     click("Добавить акцию в портфель")
-    for hint,value in [("Тикер, например SBER","SBER"),("Количество акций (шт.)","2"),("Средняя цена покупки (₽)","100")]:
+    # A clean offline install must reject unconfirmed instruments and keep the form open.
+    for hint,value in [("Тикер, название или ISIN","OZPN"),("Количество акций (шт.)","2"),("Средняя цена покупки (₽)","100")]:
+        tap(find(hint))
+        shell("input","text",value)
+    shell("input","keyevent","4")
+    click("Сохранить")
+    find("Добавить позицию")
+    find("OZPN")
+    click("Отмена")
+    # Seed only the disposable emulator's cache, with no market prices.
+    # This is a deterministic parser/UI fixture, not evidence of live MOEX availability.
+    shell("am","force-stop",PACKAGE)
+    import json
+    from xml.sax.saxutils import escape
+    fixture = {"securities":{"columns":["SECID","BOARDID","SHORTNAME","ISIN"],"data":[["SBER","TQBR","Сбербанк","RU0009029540"],["OZPH","TQBR","Озон Фармацевтика","RU000A109B25"]]},"marketdata":{"columns":["SECID","BOARDID","LAST","CHANGE"],"data":[]}}
+    xml = '<?xml version="1.0" encoding="utf-8"?><map><string name="quotes_cache">'+escape(json.dumps(fixture,ensure_ascii=False))+'</string></map>'
+    subprocess.run(["adb","shell","run-as",PACKAGE,"mkdir","-p","shared_prefs"],check=True,timeout=60)
+    subprocess.run(["adb","shell",f"run-as {PACKAGE} sh -c 'cat > shared_prefs/prosperity.xml'"],input=xml.encode(),check=True,timeout=60)
+    launch()
+    click("Мой портфель")
+    click("Добавить акцию в портфель")
+    tap(find("Тикер, название или ISIN"))
+    shell("input","text","RU0009029540")
+    tap(find("SBER — ",True))
+    for hint,value in [("Количество акций (шт.)","2"),("Средняя цена покупки (₽)","100")]:
         tap(find(hint))
         shell("input","text",value)
     shell("input","keyevent","4")
@@ -95,7 +119,7 @@ try:
     find("SBER • 2 шт.")
     find("Стоимость покупки: 200.00 ₽ •",True)
     record("portfolio-restarted")
-    (REPORT/"functional-result.txt").write_text("PASS navigation, offline portfolio cost, unknown risk, restart persistence\n")
+    (REPORT/"functional-result.txt").write_text("PASS navigation, offline rejection, ISIN selection, offline portfolio cost, unknown risk, restart persistence\n")
 except Exception:
     try:
         list(nodes())
