@@ -1390,6 +1390,8 @@ manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/r
     <application
         android:allowBackup="false"
         android:label="@string/app_name"
+        android:icon="@drawable/analitika_launcher"
+        android:roundIcon="@drawable/analitika_launcher"
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/AppTheme">
@@ -1404,6 +1406,22 @@ manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/r
         </activity>
     </application>
 </manifest>
+''', encoding="utf-8")
+# Scalable launcher artwork; no changes to application identity or signing.
+launcher = main / "res/drawable/analitika_launcher.xml"
+launcher.parent.mkdir(parents=True, exist_ok=True)
+launcher.write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#101F38" android:pathData="M54,2 A52,52 0,1 1,54 106 A52,52 0,1 1,54 2 Z"/>
+    <path android:fillColor="#00000000" android:strokeColor="#D8AD55" android:strokeWidth="4" android:pathData="M54,5 A49,49 0,1 1,54 103 A49,49 0,1 1,54 5 Z"/>
+    <path android:fillColor="#233C57" android:strokeColor="#E4C47D" android:strokeWidth="2" android:pathData="M39,24 L83,24 L83,64 L39,64 Z"/>
+    <path android:strokeColor="#8499AC" android:strokeWidth="1.5" android:pathData="M46,31 L46,56 L77,56"/>
+    <path android:strokeColor="#F4CF70" android:strokeWidth="3" android:strokeLineJoin="round" android:strokeLineCap="round" android:pathData="M48,51 L56,44 L63,47 L76,33 M68,33 L76,33 L76,41"/>
+    <path android:fillColor="#D6AA65" android:pathData="M32,36 A8,8 0,1 1,32 52 A8,8 0,1 1,32 36 Z"/>
+    <path android:fillColor="#E4C47D" android:pathData="M24,54 L40,54 L47,73 L40,76 L39,89 L33,89 L32,73 L30,89 L24,89 L24,73 L18,73 Z"/>
+    <path android:fillColor="#F4F1E8" android:pathData="M29,54 L35,54 L32,65 Z"/>
+</vector>
 ''', encoding="utf-8")
 # Trust user-installed CAs only for the MOEX ISS host. Android apps targeting
 # API 24+ do not trust user-added certificates by default, unlike Chrome.
