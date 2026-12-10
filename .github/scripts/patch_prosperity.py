@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_EXPORT_BACKUP = 8101;
     private static final int REQUEST_IMPORT_BACKUP = 8102;
     private static class Stock {
-        String ticker, name, price, change; String source="LAST";
+        String ticker, name, price, change; String source="LAST", isin="";
         double changePct;
         Stock(String t, String n, String p, String c, double pct) { ticker=t; name=n; price=p; change=c; changePct=pct; }
     }
@@ -540,7 +540,7 @@ public class MainActivity extends Activity {
                 try { if(p!=null && p!=JSONObject.NULL && ch!=null && ch!=JSONObject.NULL) { double last=Double.parseDouble(p.toString()), delta=Double.parseDouble(ch.toString()); double prev=last-delta; if(prev>0) pct=(delta/prev)*100.0; } } catch(Exception ignored) {}
                 String source="LAST";
                 if(p==null||p==JSONObject.NULL||q.optDouble(pi,0)<=0){int li=column(mCols,"LCURRENTPRICE"),prev=column(sCols,"PREVPRICE");p=q!=null&&li>=0&&q.optDouble(li,0)>0?q.opt(li):null;source="LCURRENTPRICE";if(p==null){p=prev>=0&&r.optDouble(prev,0)>0?r.opt(prev):null;source=p==null?"Нет цены":"PREVPRICE";}pct=Double.NaN;ch=null;}
-                Stock item=new Stock(ticker,name,number(p),number(ch),pct);item.source=source;
+                Stock item=new Stock(ticker,name,number(p),number(ch),pct);item.source=source;int ii=column(sCols,"ISIN");if(ii>=0&&!r.isNull(ii))item.isin=r.optString(ii,"");
                 Stock old=null;for(Stock existing:parsed)if(existing.ticker.equals(ticker)){old=existing;break;}
                 if(old==null)parsed.add(item);else if("—".equals(old.price)||("LAST".equals(source)&&!"LAST".equals(old.source))){parsed.remove(old);parsed.add(item);}
             }
@@ -661,17 +661,37 @@ public class MainActivity extends Activity {
             prefs.edit().putString("candidates",a.toString()).putString("holdings",h.toString()).apply();
         } catch(Exception ignored) {plansReadFailed=true;}
     }
+    private AutoCompleteTextView instrumentField() {
+        AutoCompleteTextView e=new AutoCompleteTextView(this);
+        e.setSingleLine(true);e.setThreshold(1);e.setHint("Тикер, название или ISIN");
+        ArrayList<String> options=new ArrayList<>();
+        for(Stock st:stocks)options.add(st.ticker+" — "+st.name+" — "+st.isin);
+        e.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_dropdown_item_1line,options));
+        e.setOnItemClickListener((parent,view,position,id)->{
+            String choice=(String)parent.getItemAtPosition(position);
+            String t=choice.substring(0,choice.indexOf(" — "));
+            e.setText(t,false);e.setSelection(t.length());e.setTag(t);
+        });
+        return e;
+    }
+    private boolean confirmedInstrument(EditText e,String t,String previous) {
+        if(previous!=null&&previous.equals(t))return true;
+        if("OZPN".equals(t)||!t.equals(e.getTag()))return false;
+        for(Stock st:stocks)if(st.ticker.equals(t))return true;
+        return false;
+    }
     private void candidateDialog(Candidate existing) {
         LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(8),dp(16),0);box.setOrientation(LinearLayout.VERTICAL);
-        EditText ticker=field("Тикер, например SBER"); EditText entry=numericField("Цена входа (₽, можно оставить пустой)");
+        EditText ticker=instrumentField(); EditText entry=numericField("Цена входа (₽, можно оставить пустой)");
         EditText stop=numericField("Стоп-цена (₽, можно рассчитать автоматически)"); EditText target=numericField("Цель (₽, можно рассчитать автоматически)");
         Spinner period=new Spinner(this);String[] periods={"Краткосрочный","Среднесрочный","Долгосрочный"};
         period.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,periods));
         box.addView(ticker);box.addView(new TextView(this){{setText("Период оценки");}});box.addView(period);box.addView(entry);box.addView(stop);box.addView(target);
-        if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(false);entry.setText(existing.entry==0?"":String.valueOf(existing.entry));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));for(int i=0;i<periods.length;i++)if(periods[i].equals(existing.period))period.setSelection(i);}
+        if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(true);entry.setText(existing.entry==0?"":String.valueOf(existing.entry));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));for(int i=0;i<periods.length;i++)if(periods[i].equals(existing.period))period.setSelection(i);}
         new AlertDialog.Builder(this).setTitle(existing==null?"Новый кандидат":"Изменить план входа").setView(box)
           .setPositiveButton("Сохранить",(d,w)->{
             String t=ticker.getText().toString().trim().toUpperCase(Locale.ROOT);
+            if(!confirmedInstrument(ticker,t,existing==null?null:existing.ticker)){Toast.makeText(this,"Выберите подтверждённый инструмент из списка",Toast.LENGTH_LONG).show();return;}
             double e=val(entry);
             if(t.isEmpty()){Toast.makeText(this,"Укажите тикер",Toast.LENGTH_LONG).show();return;}
             Candidate c=new Candidate(t,e,val(stop),val(target),period.getSelectedItem().toString());
@@ -682,14 +702,15 @@ public class MainActivity extends Activity {
     }
     private void holdingDialog(Holding existing) {
         LinearLayout box=new LinearLayout(this);box.setPadding(dp(16),dp(8),dp(16),0);box.setOrientation(LinearLayout.VERTICAL);
-        EditText ticker=field("Тикер, например SBER"); EditText qty=numericField("Количество акций (шт.)");
+        EditText ticker=instrumentField(); EditText qty=numericField("Количество акций (шт.)");
         EditText buy=numericField("Средняя цена покупки (₽)"); EditText stop=numericField("Стоп-цена выхода (₽, необязательно)");
         EditText target=numericField("Целевая цена выхода (₽, необязательно)");
         box.addView(ticker);box.addView(qty);box.addView(buy);box.addView(stop);box.addView(target);
-        if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(false);qty.setText(String.valueOf(existing.quantity));buy.setText(String.valueOf(existing.buy));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));}
+        if(existing!=null){ticker.setText(existing.ticker);ticker.setEnabled(true);qty.setText(String.valueOf(existing.quantity));buy.setText(String.valueOf(existing.buy));stop.setText(existing.stop==0?"":String.valueOf(existing.stop));target.setText(existing.target==0?"":String.valueOf(existing.target));}
         new AlertDialog.Builder(this).setTitle(existing==null?"Добавить позицию":"Изменить позицию").setView(box)
           .setPositiveButton("Сохранить",(d,w)->{
             String t=ticker.getText().toString().trim().toUpperCase(Locale.ROOT);
+            if(!confirmedInstrument(ticker,t,existing==null?null:existing.ticker)){Toast.makeText(this,"Выберите подтверждённый инструмент из списка",Toast.LENGTH_LONG).show();return;}
             if(t.isEmpty()||val(qty)<=0||val(buy)<=0){Toast.makeText(this,"Укажите тикер, количество и цену покупки",Toast.LENGTH_LONG).show();return;}
             double b=val(buy),sl=val(stop),tp=val(target);
             
