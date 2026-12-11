@@ -671,6 +671,8 @@ public class MainActivity extends Activity {
         e.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             public void onTextChanged(CharSequence s,int start,int before,int count){
+                // IME composition/span updates can notify without changing the selected ticker.
+                if(e.getTag() instanceof String && e.getTag().equals(s.toString()))return;
                 e.setTag(null);results.removeAllViews();
                 String query=s.toString().trim().toLowerCase(Locale.ROOT);
                 if(query.isEmpty())return;
