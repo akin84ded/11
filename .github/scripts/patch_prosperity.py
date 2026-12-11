@@ -567,11 +567,12 @@ public class MainActivity extends Activity {
         try { double v=Double.parseDouble(x.toString());return Double.isFinite(v)?java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString():"—"; } catch(Exception e){return "—";}
     }
     private String money(double v) {
-        return Double.isFinite(v)?String.format(Locale.US,"%.2f",v):"—";
+        return Double.isFinite(v)?String.format(Locale.forLanguageTag("ru-RU"),"%,.2f",v):"—";
     }
     private String displayPrice(double v) {
-        return Double.isFinite(v)?java.math.BigDecimal.valueOf(v).setScale(8,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString():"—";
+        return Double.isFinite(v)?java.math.BigDecimal.valueOf(v).setScale(8,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.',','):"—";
     }
+    private String displayLevel(double v) { return Double.isFinite(v)&&v>0?displayPrice(v)+" ₽":"не задан"; }
     private void renderAnalytics() {
         if(analytics==null) return;
         analytics.removeAllViews();
@@ -579,19 +580,19 @@ public class MainActivity extends Activity {
         for(Stock st:stocks) { if(Double.isNaN(st.changePct)) continue; valid.add(st); sum+=st.changePct; if(st.changePct>0.0001) up++; else if(st.changePct< -0.0001) down++; else flat++; }
         int n=valid.size();
         if(n==0) { analytics.addView(text("Нет данных для расчёта. Обновите котировки при открытом доступе к MOEX.",14,false)); return; }
-        analytics.addView(text("Инструментов с котировками: "+n+"   •   Среднее изменение: "+String.format(Locale.US,"%+.2f%%",sum/n),15,true));
+        analytics.addView(text("Инструментов с котировками: "+n+"   •   Среднее изменение: "+String.format(Locale.forLanguageTag("ru-RU"),"%+.2f%%",sum/n),15,true));
         analytics.addView(text("Растут: "+up+"   •   Снижаются: "+down+"   •   Без изменения: "+flat,14,false));
         ArrayList<Stock> ranked=new ArrayList<>(valid); ranked.sort((a,b)->Double.compare(b.changePct,a.changePct));
         analytics.addView(text("Лидеры роста",16,true));
-        for(int i=0;i<Math.min(5,ranked.size());i++) { Stock st=ranked.get(i); analytics.addView(text((i+1)+". "+st.ticker+" — "+String.format(Locale.US,"%+.2f%%",st.changePct),14,false)); }
+        for(int i=0;i<Math.min(5,ranked.size());i++) { Stock st=ranked.get(i); analytics.addView(text((i+1)+". "+st.ticker+" — "+String.format(Locale.forLanguageTag("ru-RU"),"%+.2f%%",st.changePct),14,false)); }
         analytics.addView(text("Лидеры снижения",16,true)); ranked.sort((a,b)->Double.compare(a.changePct,b.changePct));
-        for(int i=0;i<Math.min(5,ranked.size());i++) { Stock st=ranked.get(i); analytics.addView(text((i+1)+". "+st.ticker+" — "+String.format(Locale.US,"%+.2f%%",st.changePct),14,false)); }
+        for(int i=0;i<Math.min(5,ranked.size());i++) { Stock st=ranked.get(i); analytics.addView(text((i+1)+". "+st.ticker+" — "+String.format(Locale.forLanguageTag("ru-RU"),"%+.2f%%",st.changePct),14,false)); }
         analytics.addView(text("Кандидаты для наблюдения",16,true));
         int candidates=0;
         for(int i=0;i<ranked.size() && candidates<5;i++) {
             Stock st=ranked.get(i);
             if(st.changePct>0.0 && st.changePct<=3.0) {
-                analytics.addView(text("• "+st.ticker+" — "+String.format(Locale.US,"%+.2f%%",st.changePct)+" за день",14,false));
+                analytics.addView(text("• "+st.ticker+" — "+String.format(Locale.forLanguageTag("ru-RU"),"%+.2f%%",st.changePct)+" за день",14,false));
                 candidates++;
             }
         }
@@ -757,7 +758,7 @@ public class MainActivity extends Activity {
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(10),dp(6),dp(10),dp(6));card.setBackgroundColor(0xffffffff);watchList.addView(card);
             card.addView(text(candidateRank+". "+c.ticker+" • текущая цена: "+(Double.isNaN(p)?"—":displayPrice(p)),16,true));
             card.addView(text("Период: "+c.period+" • Оценка тренда: "+c.score+"/6",13,false));
-            card.addView(text("Вход: "+displayPrice(c.entry)+" ₽ • Стоп: "+displayPrice(c.stop)+" ₽ • Цель: "+displayPrice(c.target)+" ₽",13,false));
+            card.addView(text("Вход: "+displayLevel(c.entry)+" • Стоп: "+displayLevel(c.stop)+" • Цель: "+displayLevel(c.target)+"",13,false));
             card.addView(text("Рекомендация: "+c.recommendation+" • Сигнал цены: "+signal,14,true));
             Button evaluate=new Button(this);evaluate.setText("Оценить по выбранному периоду");card.addView(evaluate);evaluate.setOnClickListener(v->analyzeCandidate(c));
             LinearLayout buttons=new LinearLayout(this);Button edit=new Button(this);edit.setText("Изменить");Button del=new Button(this);del.setText("Удалить");buttons.addView(edit);buttons.addView(del);card.addView(buttons);
@@ -769,7 +770,7 @@ public class MainActivity extends Activity {
         for(Holding h:new ArrayList<>(holdings)){
             double p=current(h.ticker);double cost=h.quantity*h.buy;totalCost+=cost;
             String currentText=Double.isNaN(p)?"—":displayPrice(p)+" ₽";
-            String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.US,"%+.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
+            String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.forLanguageTag("ru-RU"),"%+.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
             if(Double.isFinite(p)&&p>0){totalValue+=p*h.quantity;coveredCost+=cost;}else missingQuotes++;
             if(h.stop<=0||!Double.isFinite(h.stop))missingStops++;
             if(h.stop>0&&Double.isFinite(p))totalRiskCash+=Math.max(0,p-h.stop)*h.quantity;
@@ -781,7 +782,7 @@ public class MainActivity extends Activity {
             card.addView(text("Покупка: "+displayPrice(h.buy)+" ₽ • Сейчас: "+currentText,13,false));
             card.addView(text("Стоимость покупки: "+money(cost)+" ₽ • Результат: "+pnl,13,false));
             
-            card.addView(text("Стоп-цена: "+displayPrice(h.stop)+" ₽ • Цель: "+displayPrice(h.target)+" ₽",13,true));
+            card.addView(text("Стоп-цена: "+displayLevel(h.stop)+" • Цель: "+displayLevel(h.target)+"",13,true));
             double riskPct=Double.isFinite(p)&&p>0?Math.max(0,p-h.stop)/p*100.0:Double.NaN;
             double riskMoney=h.stop>0&&Double.isFinite(p)?Math.max(0,p-h.stop)*h.quantity:Double.NaN;
             card.addView(text(h.stop<=0?"Ручной стоп не задан.":!Double.isFinite(p)?"Риск неизвестен: нет котировки.":p<=h.stop?"Стоп достигнут или пройден. Дальнейший убыток не ограничен этим уровнем.":"Риск до стопа: "+money(riskMoney)+" ₽ ("+fmt(riskPct)+"% от текущей цены). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
@@ -944,10 +945,10 @@ public class MainActivity extends Activity {
         try{return Double.parseDouble(value.trim().replace(" ","").replace(',','.'));}catch(Exception e){return 0;}
     }
     private String fmtLarge(double value) {
-        if(value>=1.0e12)return String.format(Locale.US,"%.2f трлн",value/1.0e12);
-        if(value>=1.0e9)return String.format(Locale.US,"%.2f млрд",value/1.0e9);
-        if(value>=1.0e6)return String.format(Locale.US,"%.2f млн",value/1.0e6);
-        return String.format(Locale.US,"%.2f",value);
+        if(value>=1.0e12)return String.format(Locale.forLanguageTag("ru-RU"),"%.2f трлн",value/1.0e12);
+        if(value>=1.0e9)return String.format(Locale.forLanguageTag("ru-RU"),"%.2f млрд",value/1.0e9);
+        if(value>=1.0e6)return String.format(Locale.forLanguageTag("ru-RU"),"%.2f млн",value/1.0e6);
+        return String.format(Locale.forLanguageTag("ru-RU"),"%.2f",value);
     }
 
     private void analyzeStock(Stock stock) {
@@ -1308,7 +1309,7 @@ public class MainActivity extends Activity {
         b.append("\n\nДанные MOEX ISS: ").append(a.get(0).date).append(" — ").append(a.get(n-1).date).append(". Часовой свечей: ").append(hourly==null?0:hourly.size()).append("; 10-минутных: ").append(tenMinute==null?0:tenMinute.size()).append(". Издержки и налоги не включены.");
         return b.toString();
     }
-    private String fmt(double v){return Double.isNaN(v)?"н/д":String.format(Locale.US,"%.2f",v);}
+    private String fmt(double v){return Double.isNaN(v)?"н/д":String.format(Locale.forLanguageTag("ru-RU"),"%.2f",v);}
 
     private void chooseBackupExport() {
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -1576,7 +1577,7 @@ public class PriceMonitorWorker extends Worker {
         prefs.edit().putBoolean(key,true).apply();
     }
 
-    private String fmt(double value) { return String.format(Locale.US,"%.2f",value); }
+    private String fmt(double value) { return String.format(Locale.forLanguageTag("ru-RU"),"%.2f",value); }
 }
 ''', encoding="utf-8")
 
