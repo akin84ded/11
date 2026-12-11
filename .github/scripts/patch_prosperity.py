@@ -1872,7 +1872,7 @@ public final class ProsperityDatabase extends SQLiteOpenHelper {
             // Never replace a complete cached calendar with a partially parsed response.
             if (valid.size() != rows.length()) return 0;
             if (!valid.isEmpty()) {
-                db.delete("stock_calendar", null, null);
+                // Preserve previously cached dates outside the rolling five-year fetch window.
                 for (ContentValues values : valid) {
                     if(db.insertWithOnConflict("stock_calendar", null, values, SQLiteDatabase.CONFLICT_REPLACE)==-1)throw new android.database.SQLException("Ошибка записи календаря");
                     saved++;
