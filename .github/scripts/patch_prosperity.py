@@ -570,8 +570,29 @@ public class MainActivity extends Activity {
     private String money(double v) {
         return Double.isFinite(v)?String.format(Locale.forLanguageTag("ru-RU"),"%,.2f",v):"—";
     }
+    private String groupDisplay(String value) {
+        int dot=value.indexOf('.');
+        if(dot<0)dot=value.indexOf(',');
+        String integer=dot<0?value:value.substring(0,dot);
+        String fraction=dot<0?"":","+value.substring(dot+1);
+        StringBuilder out=new StringBuilder();
+        for(int i=0;i<integer.length();i++){
+            char ch=integer.charAt(i);
+            if(i>0&&Character.isDigit(ch)&&Character.isDigit(integer.charAt(i-1))&&(integer.length()-i)%3==0)out.append('\u00a0');
+            out.append(ch);
+        }
+        return out.append(fraction).toString();
+    }
     private String displayPrice(double v) {
-        return Double.isFinite(v)?java.math.BigDecimal.valueOf(v).setScale(8,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString().replace('.',','):"—";
+        return Double.isFinite(v)?groupDisplay(java.math.BigDecimal.valueOf(v).setScale(8,java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()):"—";
+    }
+    private String displayTarget(double v) { return Double.isFinite(v)&&v>0?displayPrice(v)+" ₽":"не задана"; }
+    private String displayStopPrice(double v) { return displayTarget(v); }
+    private String catalogTime(long millis) {
+        if(millis<=0)return "неизвестно";
+        java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("dd.MM.yyyy, HH:mm:ss",Locale.forLanguageTag("ru-RU"));
+        f.setTimeZone(java.util.TimeZone.getTimeZone("Europe/Moscow"));
+        return f.format(new java.util.Date(millis))+" (МСК)";
     }
     private String displayLevel(double v) { return Double.isFinite(v)&&v>0?displayPrice(v)+" ₽":"не задан"; }
     private void renderAnalytics() {
@@ -761,7 +782,7 @@ public class MainActivity extends Activity {
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(10),dp(6),dp(10),dp(6));card.setBackgroundColor(0xffffffff);watchList.addView(card);
             card.addView(text(candidateRank+". "+c.ticker+" • текущая цена: "+(Double.isNaN(p)?"—":displayPrice(p)),16,true));
             card.addView(text("Период: "+c.period+" • Оценка тренда: "+c.score+"/6",13,false));
-            card.addView(text("Вход: "+displayLevel(c.entry)+" • Стоп: "+displayLevel(c.stop)+" • Цель: "+displayLevel(c.target)+"",13,false));
+            card.addView(text("Вход: "+displayLevel(c.entry)+" • Стоп: "+displayLevel(c.stop)+" • Цель: "+displayTarget(c.target)+"",13,false));
             card.addView(text("Рекомендация: "+c.recommendation+" • Сигнал цены: "+signal,14,true));
             Button evaluate=new Button(this);evaluate.setText("Оценить по выбранному периоду");card.addView(evaluate);evaluate.setOnClickListener(v->analyzeCandidate(c));
             LinearLayout buttons=new LinearLayout(this);Button edit=new Button(this);edit.setText("Изменить");Button del=new Button(this);del.setText("Удалить");buttons.addView(edit);buttons.addView(del);card.addView(buttons);
@@ -773,7 +794,7 @@ public class MainActivity extends Activity {
         for(Holding h:new ArrayList<>(holdings)){
             double p=current(h.ticker);double cost=h.quantity*h.buy;totalCost+=cost;
             String currentText=Double.isNaN(p)?"—":displayPrice(p)+" ₽";
-            String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.forLanguageTag("ru-RU"),"%+.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
+            String pnl=Double.isNaN(p)?"Нет котировки":String.format(Locale.forLanguageTag("ru-RU"),"%+,.2f ₽ (%+.2f%%)",(p-h.buy)*h.quantity,(p-h.buy)/h.buy*100);
             if(Double.isFinite(p)&&p>0){totalValue+=p*h.quantity;coveredCost+=cost;}else missingQuotes++;
             if(h.stop<=0||!Double.isFinite(h.stop))missingStops++;
             if(h.stop>0&&Double.isFinite(p))totalRiskCash+=Math.max(0,p-h.stop)*h.quantity;
@@ -781,16 +802,16 @@ public class MainActivity extends Activity {
             if(!Double.isNaN(p)&&h.stop>0&&p<=h.stop)signal="Уровень стоп-выхода достигнут";
             else if(!Double.isNaN(p)&&h.target>0&&p>=h.target)signal="Целевая цена выхода достигнута";
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(10),dp(6),dp(10),dp(6));card.setBackgroundColor(0xffffffff);portfolioList.addView(card);
-            card.addView(text(h.ticker+" • "+number(h.quantity)+" шт.",16,true));
+            card.addView(text(h.ticker+" • "+groupDisplay(number(h.quantity))+" шт.",16,true));
             card.addView(text("Покупка: "+displayPrice(h.buy)+" ₽ • Сейчас: "+currentText,13,false));
             card.addView(text("Стоимость покупки: "+money(cost)+" ₽ • Результат: "+pnl,13,false));
             
-            card.addView(text("Стоп-цена: "+displayLevel(h.stop)+" • Цель: "+displayLevel(h.target)+"",13,true));
+            card.addView(text("Стоп-цена: "+displayStopPrice(h.stop)+" • Цель: "+displayTarget(h.target)+"",13,true));
             double riskPct=Double.isFinite(p)&&p>0?Math.max(0,p-h.stop)/p*100.0:Double.NaN;
             double riskMoney=h.stop>0&&Double.isFinite(p)?Math.max(0,p-h.stop)*h.quantity:Double.NaN;
             card.addView(text(h.stop<=0?"Ручной стоп не задан.":!Double.isFinite(p)?"Риск неизвестен: нет котировки.":p<=h.stop?"Стоп достигнут или пройден. Дальнейший убыток не ограничен этим уровнем.":"Риск до стопа: "+money(riskMoney)+" ₽ ("+fmt(riskPct)+"% от текущей цены). Сохранённые уровни — ручные ориентиры, не прогноз.",11,false));
             card.addView(text("Контроль ручных уровней: "+signal,14,true));
-            for(Stock st:stocks)if(st.ticker.equals(h.ticker)){card.addView(text("Источник цены: "+st.source+"; время получения каталога: "+new java.util.Date(prefs.getLong("updated",0)),12,false));break;}
+            for(Stock st:stocks)if(st.ticker.equals(h.ticker)){card.addView(text("Источник цены: "+st.source+"; время котировки: неизвестно; время получения каталога: "+catalogTime(prefs.getLong("updated",0)),12,false));break;}
             Button forecastButton=new Button(this);forecastButton.setText("Прогноз и рекомендации");card.addView(forecastButton);forecastButton.setOnClickListener(v->analyzeCandidate(new Candidate(h.ticker,h.buy,h.stop,h.target,"Краткосрочный")));
             LinearLayout buttons=new LinearLayout(this);Button edit=new Button(this);edit.setText("Изменить");Button del=new Button(this);del.setText("Удалить");buttons.addView(edit);buttons.addView(del);card.addView(buttons);
             edit.setOnClickListener(v->holdingDialog(h));del.setOnClickListener(v->{holdings.remove(h);savePlans();renderPlans();});
