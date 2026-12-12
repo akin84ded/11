@@ -349,7 +349,8 @@ public class MainActivity extends Activity {
                 try {
                     long lastCalendar=prefs.getLong("calendar_verified_at",0);
                     boolean calendarPresent=false;
-                    try(android.database.Cursor coverage=db.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate),COUNT(*) FROM stock_calendar",null)){
+                    java.time.LocalDate calendarToday=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow"));
+                    try(android.database.Cursor coverage=db.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate),COUNT(*) FROM stock_calendar WHERE tradedate BETWEEN ? AND ?",new String[]{calendarToday.minusYears(5).toString(),calendarToday.toString()})){
                         if(coverage.moveToFirst()&&!coverage.isNull(0)&&!coverage.isNull(1)){
                             java.time.LocalDate first=java.time.LocalDate.parse(coverage.getString(0)),last=java.time.LocalDate.parse(coverage.getString(1));
                             java.time.LocalDate today=java.time.LocalDate.now(java.time.ZoneId.of("Europe/Moscow"));
@@ -1214,7 +1215,7 @@ public class MainActivity extends Activity {
         ProsperityDatabase helper=new ProsperityDatabase(this);
         try{
             String first=a.get(0).date.substring(0,10),last=a.get(a.size()-1).date.substring(0,10);
-            try(android.database.Cursor coverage=helper.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate),COUNT(*) FROM stock_calendar",null)){
+            try(android.database.Cursor coverage=helper.getReadableDatabase().rawQuery("SELECT MIN(tradedate),MAX(tradedate),COUNT(*) FROM stock_calendar WHERE tradedate BETWEEN ? AND ?",new String[]{first,last})){
                 if(!coverage.moveToFirst()||coverage.isNull(0)||coverage.isNull(1)||coverage.getString(0).compareTo(first)>0||coverage.getString(1).compareTo(last)<0)return "Торговый календарь отсутствует или устарел; полнота истории не подтверждена";
                 long days=java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.parse(coverage.getString(0)),java.time.LocalDate.parse(coverage.getString(1)))+1;
                 if(coverage.getLong(2)!=days)return "В календаре есть внутренние пропуски";
