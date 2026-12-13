@@ -115,6 +115,13 @@ try:
     assert ET.fromstring(stored).find("./string[@name='quotes_cache']").text == json.dumps(fixture,ensure_ascii=False), "Catalog fixture write/readback mismatch"
     adb("unroot")
     adb("wait-for-device")
+    assert shell("id","-u").strip() != b"0", "CI emulator must drop root before UI tests"
+    # Verify the installed application itself cannot be accessed via run-as.
+    probe = subprocess.run(["adb","shell","run-as",PACKAGE,"id"],capture_output=True,timeout=60)
+    diagnostic = (probe.stdout + probe.stderr).decode(errors="replace")
+    (REPORT/"release-run-as.txt").write_text(diagnostic)
+    assert probe.returncode != 0 and "not debuggable" in diagnostic.lower(), "Expected non-debuggable release APK: " + diagnostic
+    print("PASS fixture readback, root dropped, release run-as rejected", flush=True)
     launch()
     # Capture startup UI before entering the dialog, including cache error status.
     list(nodes())
@@ -144,6 +151,7 @@ try:
     find("SBER • 2 шт.")
     find("Стоимость покупки: 200,00 ₽ •",True)
     record("portfolio-restarted")
+    print("PASS navigation, offline rejection, ISIN selection, offline portfolio cost, unknown risk, restart persistence", flush=True)
     (REPORT/"functional-result.txt").write_text("PASS navigation, offline rejection, ISIN selection, offline portfolio cost, unknown risk, restart persistence\n")
 except Exception:
     try:
